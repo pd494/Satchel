@@ -317,10 +317,9 @@ impl Db {
         self.sql.exec(select_query, None)?.to_array()
     }
 
-    /// Returns the user's IANA time zone name, if they gave one.
-    pub fn time_zone(&self) -> Result<Option<String>> {
+    pub fn setting(&self, key: &str) -> Result<Option<String>> {
         for setting in self.settings()? {
-            if setting.key == "time_zone" {
+            if setting.key == key {
                 return Ok(Some(setting.value));
             }
         }

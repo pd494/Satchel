@@ -8,6 +8,13 @@
     "bindings": [{ "name": "USER", "class_name": "User" }]
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["User"] }],
+  "d1_databases": [
+    {
+      "binding": "USERNAMES",
+      "database_name": "satchel-usernames",
+      "database_id": "bac44b56-f03f-4c6d-ad57-39920ea7f89a"
+    }
+  ],
   "ai": { "binding": "AI" },
   "images": { "binding": "IMAGES" },
   "observability": { "enabled": true },

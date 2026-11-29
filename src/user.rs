@@ -1,19 +1,72 @@
 use crate::db::Db;
 use crate::harness::Harness;
 use worker::{
-    durable_object, DurableObject, Env, Error, Headers, Method, Request, RequestInit, Response,
-    Result, State,
+    durable_object, D1Database, DurableObject, Env, Error, Headers, Method, Request, RequestInit,
+    Response, Result, State,
 };
 
 const EVENT_ID_HEADER: &str = "x-event-id";
 const SPACE_ID_HEADER: &str = "x-space-id";
 /// Storage key for the space the alarm replies into.
 const SPACE_ID_KEY: &str = "space_id";
+const RESERVED_SUBDOMAINS: [&str; 9] = [
+    "api", "dev", "webhook", "www", "app", "my", "mail", "admin", "help",
+];
 
 #[durable_object]
 pub struct User {
     state: State,
     harness: Harness,
+}
+
+pub struct Usernames {
+    db: D1Database,
+    user_do_id: String,
+}
+
+impl Usernames {
+    pub fn parse(text: &str) -> Option<String> {
+        let name = text.trim().to_lowercase();
+        let allowed = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+        let valid = (3..=30).contains(&name.len())
+            && name.chars().all(allowed)
+            && !name.starts_with('-')
+            && !name.ends_with('-');
+        if valid {
+            Some(name)
+        } else {
+            None
+        }
+    }
+
+    pub async fn username(&self, claim: Option<&str>) -> Result<Option<String>> {
+        let not_reserved = claim.filter(|name| !RESERVED_SUBDOMAINS.contains(name));
+        if let Some(name) = not_reserved {
+            let insert_query = "INSERT INTO usernames (username, user_do_id, claimed_at) \
+                VALUES (?, ?, unixepoch()) ON CONFLICT DO NOTHING";
+            self.db
+                .prepare(insert_query)
+                .bind(&[name.into(), self.user_do_id.as_str().into()])?
+                .run()
+                .await?;
+        }
+        let select_query = "SELECT username FROM usernames WHERE user_do_id = ?";
+        let statement = self
+            .db
+            .prepare(select_query)
+            .bind(&[self.user_do_id.as_str().into()])?;
+        statement.first::<String>(Some("username")).await
+    }
+
+    pub async fn release(&self) -> Result<()> {
+        let delete_query = "DELETE FROM usernames WHERE user_do_id = ?";
+        self.db
+            .prepare(delete_query)
+            .bind(&[self.user_do_id.as_str().into()])?
+            .run()
+            .await?;
+        Ok(())
+    }
 }
 
 impl User {
@@ -52,7 +105,11 @@ impl User {
 
 impl DurableObject for User {
     fn new(state: State, env: Env) -> Self {
-        let harness = Harness::new(state.storage().sql(), &env).expect("harness setup");
+        let usernames = Usernames {
+            db: env.d1("USERNAMES").expect("USERNAMES binding"),
+            user_do_id: state.id().to_string(),
+        };
+        let harness = Harness::new(state.storage().sql(), &env, usernames).expect("harness setup");
         Self { state, harness }
     }
 
@@ -69,6 +126,7 @@ impl DurableObject for User {
             .ok_or_else(|| Error::RustError(format!("missing {SPACE_ID_HEADER}")))?;
 
         if text.trim().eq_ignore_ascii_case("reset") {
+            self.harness.usernames.release().await?;
             self.state.storage().delete_all().await?;
             Db::open(self.state.storage().sql())?;
         }
