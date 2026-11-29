@@ -1,7 +1,7 @@
 // What live.mjs, the eval, runs on: a fake Linq, the Worker under `wrangler dev`, signed Linq
 // webhooks, and reading what Satchel sent back.
 
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHmac, randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -85,10 +85,13 @@ process.on("SIGTERM", () => {
   process.exit(143);
 });
 
-/** Starts the fake Linq and the Worker, with `args` added to `wrangler dev`. Waits until the Worker
- * answers. */
+const USERNAMES_TABLE = "CREATE TABLE usernames (username TEXT PRIMARY KEY, user_do_id TEXT UNIQUE NOT NULL, claimed_at INTEGER NOT NULL) STRICT";
+
 export async function startWorker(args) {
   const linqPort = await listen(linq.server);
+  execFileSync("npx", ["wrangler", "d1", "execute", "satchel-usernames", "--local", "--persist-to", storage, "--command", USERNAMES_TABLE], {
+    stdio: ["ignore", "ignore", "inherit"],
+  });
   worker = spawn(
     "npx",
     [
@@ -120,9 +123,12 @@ export async function startWorker(args) {
   throw new Error("wrangler dev did not start");
 }
 
-/** A new chat with one sender. Each chat has its own Durable Object. */
 export function newUser() {
-  return { sender: `+1555${Math.floor(Math.random() * 1e7)}`, chat: `e2e-${randomUUID()}` };
+  return { sender: `+1555${Math.floor(Math.random() * 1e7)}`, chat: `e2e-${randomUUID()}`, name: username() };
+}
+
+export function username() {
+  return `e2e-${randomUUID().slice(0, 8)}`;
 }
 
 /** Posts `message` from `user` as a Linq webhook, signed unless `signature` is given. */

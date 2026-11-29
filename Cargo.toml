@@ -8,8 +8,7 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-# Cloudflare Workers runtime: fetch, Durable Objects (SQLite, alarms), Workers AI, R2.
-worker = "0.8.6"
+worker = { version = "0.8.6", features = ["d1"] }
 # Required by #[durable_object], which expands to wasm_bindgen code.
 wasm-bindgen = "0.2.128"
 # Webhook payloads and outbound message bodies.
