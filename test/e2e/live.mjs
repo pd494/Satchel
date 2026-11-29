@@ -28,7 +28,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { getPlatformProxy } from "wrangler";
-import { describe, eventOf, file, linq, newUser, sleep, startWorker, stop, summarize, userDatabases, webhook } from "./harness.mjs";
+import { describe, eventOf, file, linq, newUser, sleep, startWorker, stop, summarize, userDatabases, username, webhook } from "./harness.mjs";
 
 const REPLY_TIMEOUT_MS = 180_000;
 const QUIET_MS = 5_000;
@@ -106,6 +106,9 @@ const ramble = (n) => {
 // `duplicate`: Linq delivers the message again, with the same event id, after Satchel replied.
 // Satchel must not reply again.
 //
+// In a message or needle, {name} and {other} are two free usernames of this chat's user, and {taken}
+// is a username another user holds.
+//
 // Every reply must be plain text, with no HTML tags.
 //
 // A scenario's intent says what it checks, in the report.
@@ -118,12 +121,36 @@ const ramble = (n) => {
 // - summary: a compaction summary exists. The long chat must have been compacted for its recall
 //   case to test search over the compacted part.
 // - zone: a time zone with the same UTC offsets as this one, or none.
+// - claim: false skips claiming a username after the greeting. taken: another user claims {taken}
+//   first.
 // - reminders: exactly these pending reminders, one per word. Each is at `hour` in the saved zone
 //   (or in `tz`), on `weekday` if given, weekly if `weekly`, `days` away if given, and carrying the
 //   links in `urls`.
 // In a `chain` scenario, each turn depends on the last. After a failure, later failures are
 // `blocked`, not counted.
 const SCENARIOS = [
+  {
+    name: "onboarding",
+    intent: "Ask for a username before anything else. Refuse a bad or taken name, claim a name only when it is typed twice, and save nothing sent before. Reset frees the name and sends the intro again.",
+    claim: false,
+    taken: true,
+    chain: true,
+    cases: [
+      ["hey-again", "hey", "text-only", "type hey again"],
+      ["link-before-name", "https://example.com/pasta-night", "text-only", "pick a username first"],
+      ["bad-name", "-nope", "text-only", "3 to 30"],
+      ["reserved-name", "Admin", "text-only", "type admin again"],
+      ["reserved-confirm", "admin", "text-only", "admin is taken"],
+      ["taken-name", "{taken}", "text-only", "type {taken} again"],
+      ["taken-confirm", "{taken}", "text-only", "{taken} is taken"],
+      ["pick-name", "{name}", "text-only", "type {name} again"],
+      ["mismatched-confirmation", "{other}", "text-only", "type {other} again"],
+      ["confirm-name", "{other}", "link", "https://{other}.textsatchel.com/"],
+      ["reset-intro", "reset", "text-only", "pick a username"],
+      ["name-after-reset", "{other}", "text-only", "type {other} again"],
+      ["claim-after-reset", "{other}", "link", "https://{other}.textsatchel.com/"],
+    ],
+  },
   {
     name: "links",
     intent: "Save every link the user texts, once each.",
@@ -388,9 +415,16 @@ const SCENARIOS = [
   },
 ];
 
+const TAKEN = username();
+let takenClaimed = false;
+
+function fill(text, user) {
+  return text.replaceAll("{name}", user.name).replaceAll("{other}", user.other).replaceAll("{taken}", TAKEN);
+}
+
 /** Sends `message` from `user` as a signed Linq webhook for case `name`. Returns its event id. */
 async function send(user, name, message) {
-  const { eventId, response } = await webhook(user, message, { eventId: `eval:${name}:${randomUUID()}` });
+  const { eventId, response } = await webhook(user, fill(message, user), { eventId: `eval:${name}:${randomUUID()}` });
   if (!response.ok) throw new Error(`webhook returned ${response.status}: ${await response.text()}`);
   return eventId;
 }
@@ -439,18 +473,40 @@ function check(kind, needle, summary) {
 /** The database path of the chat that got each greeting. */
 const databasePaths = new Map();
 
-/** Opens the Durable Object database of the chat that got the greeting `greeting`, an event id. */
-function databaseWith(greeting) {
-  if (databasePaths.has(greeting)) return new DatabaseSync(databasePaths.get(greeting), { readOnly: true });
+function rememberDatabase(greeting) {
   for (const path of userDatabases()) {
     const db = new DatabaseSync(path, { readOnly: true });
-    if (db.prepare("SELECT 1 FROM messages WHERE event_id = ?").get(greeting)) {
-      databasePaths.set(greeting, path);
-      return db;
-    }
+    const found = db.prepare("SELECT 1 FROM messages WHERE event_id = ?").get(greeting);
     db.close();
+    if (found) databasePaths.set(greeting, path);
   }
-  return null;
+}
+
+/** Opens the Durable Object database of the chat that got the greeting `greeting`, an event id. */
+function databaseWith(greeting) {
+  if (!databasePaths.has(greeting)) rememberDatabase(greeting);
+  if (!databasePaths.has(greeting)) return null;
+  return new DatabaseSync(databasePaths.get(greeting), { readOnly: true });
+}
+
+async function claim(user, name, label) {
+  let summary;
+  for (const step of ["name", "confirm"]) {
+    const start = linq.requests.length;
+    const eventId = await send(user, `${label}-${step}`, name);
+    summary = summarize(await reply(start), eventId);
+  }
+  if (!summary.links.includes(`https://${name}.textsatchel.com/`)) throw new Error(`could not claim ${name}: ${describe(summary)}`);
+}
+
+async function claimTaken() {
+  if (takenClaimed) return;
+  const holder = newUser();
+  const start = linq.requests.length;
+  await send(holder, "taken-greeting", "hi");
+  await reply(start);
+  await claim(holder, TAKEN, "taken");
+  takenClaimed = true;
 }
 
 /** Checks the reply and what the chat's Durable Object holds right after a turn. */
@@ -689,15 +745,17 @@ async function writeResults(api, headers, lastLog) {
 /** Runs `scenario` in a new chat and records a result for each case. Returns true when a case
  * failed. */
 async function runScenario(scenario) {
-  const user = newUser();
+  const user = { ...newUser(), other: username() };
   // A second run starts clean. Late replies to the first run's events are ignored.
   for (const [event, name] of caseOf) {
     if (results.get(name)?.scenario === scenario.name) caseOf.delete(event);
   }
-  // The first text in a chat always gets the greeting, whatever the model says. It is not a check.
   const greeted = linq.requests.length;
-  const greeting = await send(user, `${scenario.name}-greeting`, "hi");
+  const greeting = await send(user, `${scenario.name}-greeting`, "hey");
   await reply(greeted);
+  rememberDatabase(greeting);
+  if (scenario.claim !== false) await claim(user, user.name, scenario.name);
+  if (scenario.taken) await claimTaken();
   let broken = false;
   for (const [name, message, kind, needle, after] of scenario.cases) {
     results.set(name, { scenario: scenario.name, verdict: "pass", reason: null, reply: null, message, expected: expected(kind, needle, after) });
@@ -709,7 +767,7 @@ async function runScenario(scenario) {
     let duplicateReason = null;
     if (after?.duplicate) {
       const before = linq.requests.length;
-      const { response } = await webhook(user, message, { eventId: sent });
+      const { response } = await webhook(user, fill(message, user), { eventId: sent });
       await sleep(REPEAT_WAIT_MS);
       if (!response.ok) duplicateReason = `the repeated message got ${response.status}`;
       else if (linq.requests.length > before) duplicateReason = "replied again to a repeated message";
@@ -722,7 +780,7 @@ async function runScenario(scenario) {
     for (const event of summary.late) {
       if (caseOf.has(event)) fail(caseOf.get(event), "replied again after the turn ended", false);
     }
-    let reason = check(kind, needle, summary) ?? duplicateReason ?? checkAfter(after, greeting, summary);
+    let reason = check(kind, fill(needle, user), summary) ?? duplicateReason ?? checkAfter(after, greeting, summary);
     if (!reason && after?.judge) reason = await judge(after.judge, message, describe(summary));
     if (reason) fail(name, reason, scenario.chain && broken);
     broken ||= Boolean(reason);
