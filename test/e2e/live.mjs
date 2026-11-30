@@ -1,4 +1,4 @@
-// Eval of Satchel with the real model and a fake Linq. eval.yml runs it on every PR and nightly.
+// Eval of Satchel with the real model and a fake Linq. eval.yml runs it nightly.
 // The model varies from run to run. A scenario with a failed case runs once more in a new chat,
 // and the second run's results count. The run fails when a case still fails.
 //
