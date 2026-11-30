@@ -135,7 +135,7 @@ impl Agent {
             metadata["eval_run"] = json!(run);
         }
         let options = Self::gateway(metadata, timeout_ms);
-        let output = self.call(MODEL, &input, Some(&options)).await?;
+        let mut output = self.call(MODEL, &input, Some(&options)).await?;
         let mut text = String::new();
         let mut calls = Vec::new();
         for block in output["content"].as_array().into_iter().flatten() {
@@ -146,7 +146,7 @@ impl Agent {
                 _ => {}
             }
         }
-        context.push(json!({ "role": "assistant", "content": output["content"] }));
+        context.push(json!({ "role": "assistant", "content": output["content"].take() }));
         Ok((text.trim().to_string(), calls))
     }
 
