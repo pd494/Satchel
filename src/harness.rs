@@ -769,6 +769,10 @@ impl Harness {
             let Some(row) = self.db.add_context(link.url.as_str(), note)? else {
                 return Ok(ToolResult::Error(format!("{url} is not saved")));
             };
+            let user_words = match &row.context {
+                Some(words) => format!(" (the user texted \"{words}\")"),
+                None => String::new(),
+            };
             let (text, mut media) = self.reader.read(&link.url, row.context, &self.agent).await;
             let vector = match self
                 .agent
@@ -788,7 +792,7 @@ impl Harness {
                     mime.split('/').next().unwrap_or_default()
                 )
             });
-            items.push(format!("- {url}: {text}{media}"));
+            items.push(format!("- {url}{user_words}: {text}{media}"));
         }
 
         if !older_urls.is_empty() {

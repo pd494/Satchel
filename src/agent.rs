@@ -113,14 +113,14 @@ impl Agent {
             "system": system["content"],
             "messages": messages,
             "max_tokens": MAX_TOKENS,
-            "thinking": { "type": "disabled" },
+            "output_config": { "effort": "low" },
         });
         // None: the model gets the tools and answers with text or tool calls.
         // Some: the model gets no tools and answers with JSON in the schema's shape.
         let timeout_ms = match response_schema {
             Some(response_schema) => {
-                input["output_config"] =
-                    json!({ "format": { "type": "json_schema", "schema": response_schema } });
+                input["output_config"]["format"] =
+                    json!({ "type": "json_schema", "schema": response_schema });
                 LONG_TEXT_TIMEOUT_MS
             }
             None => {
