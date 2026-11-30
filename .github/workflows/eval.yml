@@ -1,18 +1,10 @@
 name: Eval
 
-# Runs the E2E cases against the real model nightly and on every PR that changes the Worker or the
-# eval, in three shards side by side. A scenario with a failed case runs once more, and a case that
-# fails twice fails the run. Each shard writes its failures to its job summary. A failed nightly
-# run comments them on the open "Nightly eval failures" issue, or opens it. A passing nightly run
-# closes it. PRs from forks get no secrets and skip the run.
+# Runs the E2E cases against the real model nightly, or when started by hand, in three shards side
+# by side. A scenario with a failed case runs once more, and a case that fails twice fails the run.
+# Each shard writes its failures to its job summary. A failed nightly run comments them on the open
+# "Nightly eval failures" issue, or opens it. A passing nightly run closes it.
 on:
-  pull_request:
-    paths:
-      - "src/**"
-      - "test/e2e/**"
-      - "Cargo.*"
-      - "wrangler.jsonc"
-      - ".github/workflows/eval.yml"
   schedule:
     - cron: "0 19 * * *"
       timezone: America/Los_Angeles
@@ -23,12 +15,10 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   eval:
     name: End-to-end with the real model (${{ matrix.shard }}/3)
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
