@@ -10,7 +10,7 @@ use worker::web_sys::Blob;
 use worker::{Env, Result};
 
 const MODEL: &str = "anthropic/claude-haiku-5.5";
-/// Reads saved images and videos. Haiku cannot read video.
+/// Haiku cannot read video.
 const MEDIA_MODEL: &str = "@cf/google/gemma-4-26b-a4b-it";
 const MAX_TOKENS: u32 = 16_000;
 /// Decides which links in a burst the user sent to keep. It returns a choice, not text.
@@ -102,9 +102,6 @@ impl Agent {
         })
     }
 
-    /// Calls the model once and adds its message to `context`. The first message in `context` is
-    /// the system prompt. Returns the model's trimmed text and its tool calls. `metadata` tags the
-    /// AI Gateway log.
     pub async fn run_model(
         &self,
         context: &mut Vec<Value>,
@@ -331,7 +328,6 @@ impl Agent {
         Ok(serde_wasm_bindgen::from_value(output)?)
     }
 
-    /// Adds one user message with a result for each tool call in the last response, in order.
     pub fn push_results(context: &mut Vec<Value>, results: Vec<ToolResult>) {
         let mut ids = Vec::new();
         if let Some(last) = context.last() {

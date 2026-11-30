@@ -15,8 +15,6 @@ use worker::{console_error, Env, Result, SqlStorage};
 const SYSTEM_PROMPT: &str = include_str!("prompts/system_prompt.md");
 const COMPACT_PROMPT: &str = include_str!("prompts/compact.md");
 const COMPACT_AT_TOKENS: usize = 4_000;
-/// The longest summary Satchel keeps, about 400 words. The prompt asks for 300. Without a cap the
-/// summary grew with every compaction until the call timed out.
 const SUMMARY_MAX_CHARS: usize = 2_400;
 const KEEP_RECENT: usize = 10;
 
@@ -25,8 +23,6 @@ const MAX_ATTEMPTS: i64 = 3;
 
 const SORRY: &str = "I couldn't save that. Send it again if you want it saved.";
 
-/// Stands for a tapback reply, which has no text, in the chat the model reads. `finish` sends a
-/// reply of only this emoji as a tapback.
 const TAPBACK: &str = "👍";
 
 const REMINDER_EVENT_PREFIX: &str = "reminder:";
@@ -372,9 +368,8 @@ impl Harness {
                         "Satchel did not send that reply. It has URLs the user did not send or save: {}. Write the reply again without them.",
                         unknown_urls.join(", ")
                     );
-                    // The model does not see the reply. A system message must follow a user
-                    // message, so the retry joins a system message that ends the context.
                     context.pop();
+                    // Anthropic accepts a system message only after a user message.
                     match context.last_mut() {
                         Some(last) if last["role"] == "system" => {
                             let before = last["content"].as_str().unwrap_or_default();
@@ -921,14 +916,12 @@ impl Harness {
         if let Some(summary) = summary {
             about_user.push_str(&format!("\n\n# Earlier in this chat\n\n{}", summary.text));
         }
-        // Every user's prompt starts with `SYSTEM_PROMPT`, so the model reads it from the cache.
         let system_prompt = json!([
             { "type": "text", "text": SYSTEM_PROMPT, "cache_control": { "type": "ephemeral" } },
             { "type": "text", "text": about_user },
         ]);
         let mut context = vec![json!({ "role": "system", "content": system_prompt })];
         for row in chat {
-            // A tapback reply has no text. The model rejects an empty message.
             let content = if row.content.is_empty() {
                 TAPBACK
             } else {

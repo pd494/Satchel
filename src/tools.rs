@@ -33,7 +33,6 @@ impl ToolResult {
     }
 }
 
-/// A model tool call, read from its `{ "name": ..., "input": ... }` tool use block.
 #[derive(Deserialize)]
 #[serde(tag = "name", content = "input", rename_all = "lowercase")]
 pub enum ToolCall {
