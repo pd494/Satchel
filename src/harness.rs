@@ -4,6 +4,7 @@ use crate::linq::{LinqClient, Part};
 use crate::media::{File, Kind, Link, Note, Reader};
 use crate::tools::{Remind, Search, Tapback, ToolCall, ToolResult};
 use crate::user::Usernames;
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use jiff::{tz::TimeZone, Timestamp};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -14,8 +15,8 @@ use worker::{console_error, Env, Result, SqlStorage};
 const SYSTEM_PROMPT: &str = include_str!("prompts/system_prompt.md");
 const COMPACT_PROMPT: &str = include_str!("prompts/compact.md");
 const COMPACT_AT_TOKENS: usize = 4_000;
-/// The longest summary compaction may write, about 400 words. The prompt asks for 300. Without a
-/// cap the summary grew with every compaction until the call timed out.
+/// The longest summary Satchel keeps, about 400 words. The prompt asks for 300. Without a cap the
+/// summary grew with every compaction until the call timed out.
 const SUMMARY_MAX_CHARS: usize = 2_400;
 const KEEP_RECENT: usize = 10;
 
@@ -23,6 +24,10 @@ const KEEP_RECENT: usize = 10;
 const MAX_ATTEMPTS: i64 = 3;
 
 const SORRY: &str = "I couldn't save that. Send it again if you want it saved.";
+
+/// Stands for a tapback reply, which has no text, in the chat the model reads. `finish` sends a
+/// reply of only this emoji as a tapback.
+const TAPBACK: &str = "👍";
 
 const REMINDER_EVENT_PREFIX: &str = "reminder:";
 /// Starts the text of a due reminder. Satchel stores it as a user message.
@@ -367,7 +372,16 @@ impl Harness {
                         "Satchel did not send that reply. It has URLs the user did not send or save: {}. Write the reply again without them.",
                         unknown_urls.join(", ")
                     );
-                    context.push(json!({ "role": "system", "content": retry }));
+                    // The model does not see the reply. A system message must follow a user
+                    // message, so the retry joins a system message that ends the context.
+                    context.pop();
+                    match context.last_mut() {
+                        Some(last) if last["role"] == "system" => {
+                            let before = last["content"].as_str().unwrap_or_default();
+                            last["content"] = json!(format!("{before}\n\n{retry}"));
+                        }
+                        _ => context.push(json!({ "role": "system", "content": retry })),
+                    }
                     continue;
                 }
                 console_error!("dropped {unknown_urls:?} from the reply");
@@ -534,13 +548,14 @@ impl Harness {
         result: String,
         images: &[(String, Vec<u8>)],
     ) {
-        let call = json!({ "name": "save", "arguments": json!({ "urls": urls }).to_string() });
-        context.push(json!({ "role": "assistant", "tool_calls": [{ "id": "keep", "type": "function", "function": call }] }));
+        let call =
+            json!({ "type": "tool_use", "id": "keep", "name": "save", "input": { "urls": urls } });
+        context.push(json!({ "role": "assistant", "content": [call] }));
         Agent::push_results(context, vec![ToolResult::Done(result)]);
         if !images.is_empty() {
             let content: Vec<Value> = images
                 .iter()
-                .map(|(mime, bytes)| json!({ "type": "image_url", "image_url": { "url": Agent::data_url(mime, bytes) } }))
+                .map(|(mime, bytes)| json!({ "type": "image", "source": { "type": "base64", "media_type": mime, "data": BASE64.encode(bytes) } }))
                 .collect();
             context.push(json!({ "role": "user", "content": content }));
         }
@@ -899,16 +914,27 @@ impl Harness {
         now: &str,
         zone: &TimeZone,
     ) -> Result<Vec<Value>> {
-        let mut system_prompt = format!(
-            "{SYSTEM_PROMPT}\n\n# User settings\n\n{}",
+        let mut about_user = format!(
+            "# User settings\n\n{}",
             Self::settings_text(settings, zone)?
         );
         if let Some(summary) = summary {
-            system_prompt.push_str(&format!("\n\n# Earlier in this chat\n\n{}", summary.text));
+            about_user.push_str(&format!("\n\n# Earlier in this chat\n\n{}", summary.text));
         }
+        // Every user's prompt starts with `SYSTEM_PROMPT`, so the model reads it from the cache.
+        let system_prompt = json!([
+            { "type": "text", "text": SYSTEM_PROMPT, "cache_control": { "type": "ephemeral" } },
+            { "type": "text", "text": about_user },
+        ]);
         let mut context = vec![json!({ "role": "system", "content": system_prompt })];
         for row in chat {
-            context.push(json!({ "role": row.role, "content": row.content }));
+            // A tapback reply has no text. The model rejects an empty message.
+            let content = if row.content.is_empty() {
+                TAPBACK
+            } else {
+                row.content.as_str()
+            };
+            context.push(json!({ "role": row.role, "content": content }));
         }
         context.push(json!({ "role": "system", "content": now }));
         Ok(context)
@@ -1008,11 +1034,13 @@ impl Harness {
         let response_schema = json!({
             "type": "object",
             "required": ["summary", "facts"],
+            "additionalProperties": false,
             "properties": {
-                "summary": { "type": "string", "maxLength": SUMMARY_MAX_CHARS },
+                "summary": { "type": "string" },
                 "facts": { "type": "array", "items": {
                     "type": "object",
                     "required": ["key", "value"],
+                    "additionalProperties": false,
                     "properties": { "key": { "type": "string" }, "value": { "type": "string" } },
                 }},
             },
@@ -1028,7 +1056,12 @@ impl Harness {
         let compaction: Compaction = serde_json::from_str(&text)?;
 
         // A fact that fails to parse is logged and skipped. An empty summary writes nothing.
-        let new_summary = compaction.summary.trim();
+        let new_summary: String = compaction
+            .summary
+            .trim()
+            .chars()
+            .take(SUMMARY_MAX_CHARS)
+            .collect();
         if new_summary.is_empty() {
             return Err("the compaction returned an empty summary".into());
         }
@@ -1041,7 +1074,7 @@ impl Harness {
         }
         if !self
             .db
-            .save_compaction(&messages_before_compaction, new_summary, &facts)?
+            .save_compaction(&messages_before_compaction, &new_summary, &facts)?
         {
             console_error!("a reset deleted the chat during compaction");
         }

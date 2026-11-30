@@ -33,9 +33,9 @@ impl ToolResult {
     }
 }
 
-/// A model tool call, read from its `{ "name": ..., "arguments": ... }` function object.
+/// A model tool call, read from its `{ "name": ..., "input": ... }` tool use block.
 #[derive(Deserialize)]
-#[serde(tag = "name", content = "arguments", rename_all = "lowercase")]
+#[serde(tag = "name", content = "input", rename_all = "lowercase")]
 pub enum ToolCall {
     React {
         emoji: Tapback,
@@ -160,46 +160,36 @@ impl TryFrom<RawRemind> for Remind {
 }
 
 impl ToolCall {
-    /// `arguments` is a JSON string in the OpenAI format; some models send an object instead.
-    pub fn parse(function: &Value) -> serde_json::Result<Self> {
-        let arguments = match &function["arguments"] {
-            Value::String(text) => serde_json::from_str(text)?,
-            other => other.clone(),
-        };
-
-        serde_json::from_value(json!({ "name": function["name"], "arguments": arguments }))
-    }
-
     pub fn definitions() -> Value {
         json!([
-            { "type": "function", "function": {
+            {
                 "name": "react",
                 "description": "Tapback the user's newest message.",
-                "parameters": { "type": "object", "required": ["emoji"], "properties": {
+                "input_schema": { "type": "object", "required": ["emoji"], "properties": {
                     "emoji": { "type": "string", "enum": ["👍", "❤️", "👎", "😂", "‼️", "❓"] },
                 }},
-            }},
-            { "type": "function", "function": {
+            },
+            {
                 "name": "save",
                 "description": "Save links and files from the newest messages, or a note to remember. Returns each item's search text.",
-                "parameters": { "type": "object", "required": ["urls"], "properties": {
+                "input_schema": { "type": "object", "required": ["urls"], "properties": {
                     "urls": { "type": "array", "items": { "type": "string" }, "description": "URLs exactly as they appear in the newest messages. Use a URL from an earlier message only when the user is now telling you what it is." },
                     "note": { "type": "string", "description": "The user's words, as they wrote them. With urls, they are saved with those links or files. Without urls, they are saved as a note." },
                 }},
-            }},
-            { "type": "function", "function": {
+            },
+            {
                 "name": "search",
                 "description": "Find saved links, files, and notes, and past chat messages. Returns up to 10 saved items, best first, each with its URL, and up to 5 parts of past messages that best answer it, best first.",
-                "parameters": { "type": "object", "properties": {
+                "input_schema": { "type": "object", "properties": {
                     "query": { "type": "string", "description": "What the user is looking for, in a few words, such as \"hip exercise video\" or \"tokyo trip\". Omit it to list the newest saves, or, with `after` or `before`, everything from that time." },
                     "after": { "type": "string", "description": "Only items saved, or messages sent, at or after this local date and time, such as 2026-11-16T00:00:00. Work it out from the \"Now:\" line. Omit it unless the user names a time." },
                     "before": { "type": "string", "description": "Only items saved, or messages sent, before this local date and time, such as 2026-11-23T00:00:00. Omit it unless the user names a time." },
                 }},
-            }},
-            { "type": "function", "function": {
+            },
+            {
                 "name": "remind",
                 "description": "Set a reminder, or move a pending one.",
-                "parameters": { "type": "object", "required": ["note"], "properties": {
+                "input_schema": { "type": "object", "required": ["note"], "properties": {
                     "id": { "type": "integer", "description": "To move a pending reminder: its id from the \"Pending reminders\" list. Its note stays the same. Omit it to set a new reminder." },
                     "note": { "type": "string", "description": "What to remind the user about, in their words." },
                     "at": { "type": "string", "description": "For a clock time or date (\"at 3\", \"friday 9 am\"): the local date and time to fire, no offset, such as 2026-11-24T09:00:00. Send exactly one of `at` or `after`." },
@@ -208,22 +198,22 @@ impl ToolCall {
                     "repeat": { "type": "string", "description": "ISO 8601 duration between repeats, counted from each due time. P1D = daily, P1W = weekly, P2W = every 2 weeks, P1M = monthly, P1Y = yearly. The shortest repeat is PT5M. Omit for a one-time reminder." },
                     "until": { "type": "string", "description": "For a repeating reminder: the last local date and time it can fire, in `time_zone`, such as 2026-12-31T23:59:00. For \"5 times\", use the time of the fifth fire. Omit to repeat forever." },
                 }},
-            }},
-            { "type": "function", "function": {
+            },
+            {
                 "name": "cancel",
                 "description": "Cancel a pending reminder.",
-                "parameters": { "type": "object", "required": ["id"], "properties": {
+                "input_schema": { "type": "object", "required": ["id"], "properties": {
                     "id": { "type": "integer", "description": "Its id from the \"Pending reminders\" list." },
                 }},
-            }},
-            { "type": "function", "function": {
+            },
+            {
                 "name": "settings",
                 "description": "Set, change, or remove a lasting fact about the user, a preference, or a rule for how you reply. Every setting is in the \"User settings\" list in each prompt.",
-                "parameters": { "type": "object", "required": ["key", "value"], "properties": {
+                "input_schema": { "type": "object", "required": ["key", "value"], "properties": {
                     "key": { "type": "string", "description": "A short snake_case name, such as diet, partner_name, or reply_style. Use a key from the \"User settings\" list to change it. `time_zone` is the user's time zone: change it when they say where they live or that they moved, with no reminder. It returns the new \"Now:\" line." },
                     "value": { "type": "string", "description": "The value, in a few words, such as \"vegetarian\" or \"one word only\". For `time_zone`, an IANA time zone, such as America/New_York. An empty value removes the key." },
                 }},
-            }},
+            },
         ])
     }
 }
