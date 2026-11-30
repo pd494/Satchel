@@ -1,6 +1,8 @@
 use crate::media::Media;
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use jiff::{tz::TimeZone, Span, Timestamp, ZonedDateTime};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use worker::{Result, SqlStorage, SqlStorageValue};
 /// ```text
 /// +----+-----------+------------------+----------+----------+----------+------+------------+
@@ -62,6 +64,16 @@ CREATE TABLE IF NOT EXISTS settings (
     key     TEXT PRIMARY KEY,
     value   TEXT,
     said_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS sign_in_tokens (
+    token_hash TEXT PRIMARY KEY,
+    expires_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    expires_at INTEGER NOT NULL
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS summary (
@@ -177,6 +189,9 @@ impl SettingChange {
         let breaks_line = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
         if key.chars().any(breaks_line) || value.chars().any(breaks_line) {
             return Err("the key and the value must each be one line".to_string());
+        }
+        if key == "page" && !matches!(value, "public" | "private") {
+            return Err("page is public or private".to_string());
         }
         if key == "time_zone" {
             if value.is_empty() {
@@ -344,6 +359,57 @@ impl Db {
             Some(vec![key.into(), value.into(), said_at.into()]),
         )?;
         Ok(())
+    }
+
+    pub fn page_is_public(&self) -> Result<bool> {
+        Ok(self.setting("page")?.as_deref() == Some("public"))
+    }
+
+    pub fn add_sign_in_token(&self, token: &str, lifetime_seconds: i64) -> Result<()> {
+        let insert_query =
+            "INSERT INTO sign_in_tokens (token_hash, expires_at) VALUES (?, unixepoch() + ?)";
+        self.sql.exec(
+            insert_query,
+            Some(vec![Self::hash(token).into(), lifetime_seconds.into()]),
+        )?;
+        Ok(())
+    }
+
+    pub fn take_sign_in_token(&self, token: &str) -> Result<bool> {
+        let expired_query = "DELETE FROM sign_in_tokens WHERE expires_at <= unixepoch()";
+        self.sql.exec(expired_query, None)?;
+        let delete_query = "DELETE FROM sign_in_tokens WHERE token_hash = ? RETURNING expires_at";
+        let found: Vec<serde_json::Value> = self
+            .sql
+            .exec(delete_query, Some(vec![Self::hash(token).into()]))?
+            .to_array()?;
+        Ok(!found.is_empty())
+    }
+
+    pub fn add_session(&self, session: &str, lifetime_seconds: i64) -> Result<()> {
+        let expired_query = "DELETE FROM sessions WHERE expires_at <= unixepoch()";
+        self.sql.exec(expired_query, None)?;
+        let insert_query =
+            "INSERT INTO sessions (token_hash, expires_at) VALUES (?, unixepoch() + ?)";
+        self.sql.exec(
+            insert_query,
+            Some(vec![Self::hash(session).into(), lifetime_seconds.into()]),
+        )?;
+        Ok(())
+    }
+
+    pub fn has_session(&self, session: &str) -> Result<bool> {
+        let select_query =
+            "SELECT expires_at FROM sessions WHERE token_hash = ? AND expires_at > unixepoch()";
+        let found: Vec<serde_json::Value> = self
+            .sql
+            .exec(select_query, Some(vec![Self::hash(session).into()]))?
+            .to_array()?;
+        Ok(!found.is_empty())
+    }
+
+    fn hash(token: &str) -> String {
+        URL_SAFE_NO_PAD.encode(Sha256::digest(token.as_bytes()))
     }
 
     pub fn summary(&self) -> Result<Option<Summary>> {

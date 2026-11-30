@@ -1,5 +1,9 @@
-use crate::db::Db;
+use crate::db::{Db, SettingChange};
 use crate::harness::Harness;
+use crate::page::Page;
+use jiff::Timestamp;
+use serde::Deserialize;
+use serde_json::json;
 use worker::{
     durable_object, D1Database, DurableObject, Env, Error, Headers, Method, Request, RequestInit,
     Response, Result, State,
@@ -9,7 +13,9 @@ const EVENT_ID_HEADER: &str = "x-event-id";
 const SPACE_ID_HEADER: &str = "x-space-id";
 /// Storage key for the space the alarm replies into.
 const SPACE_ID_KEY: &str = "space_id";
-const RESERVED_SUBDOMAINS: [&str; 9] = [
+const SESSION_COOKIE: &str = "__Host-session";
+const SESSION_SECONDS: i64 = 365 * 24 * 60 * 60;
+pub const RESERVED_SUBDOMAINS: [&str; 9] = [
     "api", "dev", "webhook", "www", "app", "my", "mail", "admin", "help",
 ];
 
@@ -17,6 +23,16 @@ const RESERVED_SUBDOMAINS: [&str; 9] = [
 pub struct User {
     state: State,
     harness: Harness,
+}
+
+#[derive(Deserialize)]
+struct SignIn {
+    token: String,
+}
+
+#[derive(Deserialize)]
+struct Visibility {
+    public: bool,
 }
 
 pub struct Usernames {
@@ -56,6 +72,12 @@ impl Usernames {
             .prepare(select_query)
             .bind(&[self.user_do_id.as_str().into()])?;
         statement.first::<String>(Some("username")).await
+    }
+
+    pub async fn user_do_id(db: &D1Database, name: &str) -> Result<Option<String>> {
+        let select_query = "SELECT user_do_id FROM usernames WHERE username = ?";
+        let statement = db.prepare(select_query).bind(&[name.into()])?;
+        statement.first::<String>(Some("user_do_id")).await
     }
 
     pub async fn release(&self) -> Result<()> {
@@ -101,20 +123,9 @@ impl User {
             }
         }
     }
-}
-
-impl DurableObject for User {
-    fn new(state: State, env: Env) -> Self {
-        let usernames = Usernames {
-            db: env.d1("USERNAMES").expect("USERNAMES binding"),
-            user_do_id: state.id().to_string(),
-        };
-        let harness = Harness::new(state.storage().sql(), &env, usernames).expect("harness setup");
-        Self { state, harness }
-    }
 
     /// Saves the user's text and sets the alarm that replies to it.
-    async fn fetch(&self, mut req: Request) -> Result<Response> {
+    async fn receive_text(&self, mut req: Request) -> Result<Response> {
         let text = req.text().await?;
         let event_id = req
             .headers()
@@ -135,6 +146,88 @@ impl DurableObject for User {
         self.state.storage().put(SPACE_ID_KEY, &space_id).await?;
         self.state.storage().set_alarm(wait).await?;
         Response::ok("ok")
+    }
+
+    fn page(&self, req: &Request) -> Result<Response> {
+        let public = self.harness.db.page_is_public()?;
+        let signed_in = self.signed_in(req)?;
+        Self::json(json!({ "public": public, "signed_in": signed_in }))
+    }
+
+    async fn sign_in(&self, mut req: Request) -> Result<Response> {
+        let Ok(sign_in) = req.json::<SignIn>().await else {
+            return Response::error("bad request", 400);
+        };
+        if !self.harness.db.take_sign_in_token(&sign_in.token)? {
+            let expired = json!({ "error": "This sign-in link expired or was already used." });
+            return Ok(Self::json(expired)?.with_status(401));
+        }
+        let session = Page::random_token(32)?;
+        self.harness.db.add_session(&session, SESSION_SECONDS)?;
+        let mut response = Self::json(json!({ "signed_in": true }))?;
+        response.headers_mut().set(
+            "set-cookie",
+            &format!("{SESSION_COOKIE}={session}; Path=/; Max-Age={SESSION_SECONDS}; HttpOnly; Secure; SameSite=Lax"),
+        )?;
+        Ok(response)
+    }
+
+    async fn set_visibility(&self, mut req: Request) -> Result<Response> {
+        if !self.signed_in(&req)? {
+            return Ok(Self::json(json!({ "error": "Sign in first." }))?.with_status(401));
+        }
+        let Ok(visibility) = req.json::<Visibility>().await else {
+            return Response::error("bad request", 400);
+        };
+        let value = if visibility.public {
+            "public"
+        } else {
+            "private"
+        };
+        let change = SettingChange::parse("page", value).map_err(Error::RustError)?;
+        self.harness
+            .db
+            .change_setting(&change, Timestamp::now().as_second())?;
+        Self::json(json!({ "public": visibility.public }))
+    }
+
+    fn signed_in(&self, req: &Request) -> Result<bool> {
+        let Some(cookies) = req.headers().get("cookie")? else {
+            return Ok(false);
+        };
+        for cookie in cookies.split(';') {
+            if let Some(session) = cookie.trim().strip_prefix(&format!("{SESSION_COOKIE}=")) {
+                return self.harness.db.has_session(session);
+            }
+        }
+        Ok(false)
+    }
+
+    fn json(body: serde_json::Value) -> Result<Response> {
+        let mut response = Response::from_json(&body)?;
+        response.headers_mut().set("cache-control", "no-store")?;
+        Ok(response)
+    }
+}
+
+impl DurableObject for User {
+    fn new(state: State, env: Env) -> Self {
+        let usernames = Usernames {
+            db: env.d1("USERNAMES").expect("USERNAMES binding"),
+            user_do_id: state.id().to_string(),
+        };
+        let harness = Harness::new(state.storage().sql(), &env, usernames).expect("harness setup");
+        Self { state, harness }
+    }
+
+    async fn fetch(&self, req: Request) -> Result<Response> {
+        match (req.method(), req.path().as_str()) {
+            (Method::Post, "/") => self.receive_text(req).await,
+            (Method::Get, "/api/page") => self.page(&req),
+            (Method::Post, "/api/sign-in") => self.sign_in(req).await,
+            (Method::Post, "/api/visibility") => self.set_visibility(req).await,
+            _ => Response::error("not found", 404),
+        }
     }
 
     async fn alarm(&self) -> Result<Response> {

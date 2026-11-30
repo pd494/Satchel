@@ -52,6 +52,8 @@ pub enum ToolCall {
         key: String,
         value: String,
     },
+    #[serde(rename = "page_link")]
+    PageLink {},
 }
 
 #[derive(Deserialize)]
@@ -206,10 +208,15 @@ impl ToolCall {
                 }},
             },
             {
+                "name": "page_link",
+                "description": "Send the user a link to their page. The link also signs them in. Satchel adds it to the end of your reply.",
+                "input_schema": { "type": "object", "properties": {} },
+            },
+            {
                 "name": "settings",
                 "description": "Set, change, or remove a lasting fact about the user, a preference, or a rule for how you reply. Every setting is in the \"User settings\" list in each prompt.",
                 "input_schema": { "type": "object", "required": ["key", "value"], "properties": {
-                    "key": { "type": "string", "description": "A short snake_case name, such as diet, partner_name, or reply_style. Use a key from the \"User settings\" list to change it. `time_zone` is the user's time zone: change it when they say where they live or that they moved, with no reminder. It returns the new \"Now:\" line." },
+                    "key": { "type": "string", "description": "A short snake_case name, such as diet, partner_name, or reply_style. Use a key from the \"User settings\" list to change it. `time_zone` is the user's time zone: change it when they say where they live or that they moved, with no reminder. It returns the new \"Now:\" line. `page` is who can open the user's page: public or private." },
                     "value": { "type": "string", "description": "The value, in a few words, such as \"vegetarian\" or \"one word only\". For `time_zone`, an IANA time zone, such as America/New_York. An empty value removes the key." },
                 }},
             },
