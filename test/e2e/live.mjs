@@ -97,7 +97,7 @@ const ramble = (n) => {
 // with or without the 👍 that every saved link gets. any: any reply.
 // file: the file with the needle as its id is sent back. voice: the same, as a voice memo.
 // link: the needle is sent as a link.
-// page: a link to the page of the needle, a username, that signs in once.
+// page: a link to the page of the needle, a username, that signs in once. The page itself loads.
 // A null message sends nothing. The case waits for a reminder to fire. A list of messages is sent
 // back to back, as one burst.
 // after: what holds after the turn. `pending`: the number of pending reminders. `saved`: a saved URL.
@@ -489,6 +489,8 @@ async function checkPage(name, summary) {
   const prefix = `https://${name}.textsatchel.com/?token=`;
   const link = summary.links.find((url) => url.startsWith(prefix));
   if (!link) return `did not send a sign-in link to ${name}'s page`;
+  const html = await page(name, "/");
+  if (html.status !== 200 || !html.type.startsWith("text/html")) return `the page returned ${html.status}`;
   const token = link.slice(prefix.length);
   const first = await page(name, "/api/sign-in", { method: "POST", body: { token } });
   if (first.status !== 200 || !first.cookie) return `the link did not sign in: ${first.status} ${first.text}`;
