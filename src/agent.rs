@@ -9,7 +9,10 @@ use worker::wasm_bindgen_futures::JsFuture;
 use worker::web_sys::Blob;
 use worker::{Env, Result};
 
-const MODEL: &str = "@cf/google/gemma-4-26b-a4b-it";
+const MODEL: &str = "anthropic/claude-haiku-5.5";
+/// Haiku cannot read video.
+const MEDIA_MODEL: &str = "@cf/google/gemma-4-26b-a4b-it";
+const MAX_TOKENS: u32 = 16_000;
 /// Decides which links in a burst the user sent to keep. It returns a choice, not text.
 const CLEF: &str = "@cf/cloudflare/clef";
 const KEEP: &str = "Keep it. The user sent the link alone, with a comment or note about it, with a message about something else, or asked to save it or be reminded of it, even if they also ask a question about it.";
@@ -99,24 +102,25 @@ impl Agent {
         })
     }
 
-    /// Calls the model once and adds its message to `context`. Returns its trimmed text and its
-    /// tool calls. `metadata` tags the AI Gateway log.
     pub async fn run_model(
         &self,
         context: &mut Vec<Value>,
         mut metadata: Value,
         response_schema: Option<&Value>,
     ) -> Result<(String, Calls)> {
+        let (system, messages) = context.split_first().ok_or("the context is empty")?;
         let mut input = json!({
-            "messages": context,
-            "chat_template_kwargs": { "enable_thinking": false },
+            "system": system["content"],
+            "messages": messages,
+            "max_tokens": MAX_TOKENS,
+            "output_config": { "effort": "low" },
         });
         // None: the model gets the tools and answers with text or tool calls.
         // Some: the model gets no tools and answers with JSON in the schema's shape.
         let timeout_ms = match response_schema {
             Some(response_schema) => {
-                input["response_format"] =
-                    json!({ "type": "json_schema", "json_schema": response_schema });
+                input["output_config"]["format"] =
+                    json!({ "type": "json_schema", "schema": response_schema });
                 LONG_TEXT_TIMEOUT_MS
             }
             None => {
@@ -129,15 +133,18 @@ impl Agent {
         }
         let options = Self::gateway(metadata, timeout_ms);
         let mut output = self.call(MODEL, &input, Some(&options)).await?;
-        let mut response = output["choices"][0]["message"].take();
-        let text = match &response["content"] {
-            Value::String(text) => Self::clean(text),
-            Value::Null => String::new(),
-            json => json.to_string(),
-        };
-        let calls = Self::split_calls(&mut response);
-        context.push(response);
-        Ok((text, calls))
+        let mut text = String::new();
+        let mut calls = Vec::new();
+        for block in output["content"].as_array().into_iter().flatten() {
+            match block["type"].as_str() {
+                Some("text") => text.push_str(block["text"].as_str().unwrap_or_default()),
+                Some("tool_use") => calls
+                    .push(serde_json::from_value(block.clone()).map_err(|error| error.to_string())),
+                _ => {}
+            }
+        }
+        context.push(json!({ "role": "assistant", "content": output["content"].take() }));
+        Ok((text.trim().to_string(), calls))
     }
 
     fn gateway(metadata: Value, timeout_ms: u32) -> Value {
@@ -205,39 +212,6 @@ impl Agent {
         Ok(output["answers"]["change"]["choice"] == "asked")
     }
 
-    /// Gemma sometimes packs several calls into one, as JSON objects back to back, or sends
-    /// arguments that are not JSON. Splits them into one call each, with valid JSON. The
-    /// model rejects a context that holds invalid arguments.
-    fn split_calls(response: &mut Value) -> Calls {
-        let mut split = Vec::new();
-        for call in response["tool_calls"].as_array().into_iter().flatten() {
-            let arguments = &call["function"]["arguments"];
-            let parts: Vec<Value> = match arguments.as_str() {
-                Some(text) => serde_json::Deserializer::from_str(text)
-                    .into_iter()
-                    .collect::<serde_json::Result<Vec<Value>>>()
-                    .ok()
-                    .filter(|parts| !parts.is_empty())
-                    .unwrap_or_else(|| vec![json!({})]),
-                None => vec![arguments.clone()],
-            };
-            for (n, part) in parts.into_iter().enumerate() {
-                let mut one = call.clone();
-                one["id"] = json!(format!("{}-{n}", call["id"].as_str().unwrap_or_default()));
-                one["function"]["arguments"] = json!(part.to_string());
-                split.push(one);
-            }
-        }
-        let calls = split
-            .iter()
-            .map(|call| ToolCall::parse(&call["function"]).map_err(|error| error.to_string()))
-            .collect();
-        if !split.is_empty() {
-            response["tool_calls"] = Value::Array(split);
-        }
-        calls
-    }
-
     /// The file as a `data:` URL, the way the models take images and video.
     pub fn data_url(mime: &str, bytes: &[u8]) -> String {
         let mut url = format!("data:{mime};base64,");
@@ -297,7 +271,7 @@ impl Agent {
         } else {
             Some(&options)
         };
-        let output = self.call(MODEL, &input, options).await?;
+        let output = self.call(MEDIA_MODEL, &input, options).await?;
         let text = output["choices"][0]["message"]["content"].as_str();
         Ok(Self::clean(text.ok_or("the media reading is missing")?))
     }
@@ -354,20 +328,22 @@ impl Agent {
         Ok(serde_wasm_bindgen::from_value(output)?)
     }
 
-    /// Adds one tool message per result, matched to the tool call ids in the last response.
     pub fn push_results(context: &mut Vec<Value>, results: Vec<ToolResult>) {
         let mut ids = Vec::new();
         if let Some(last) = context.last() {
-            if let Some(tool_calls) = last["tool_calls"].as_array() {
-                for call in tool_calls {
-                    ids.push(call["id"].clone());
+            for block in last["content"].as_array().into_iter().flatten() {
+                if block["type"] == "tool_use" {
+                    ids.push(block["id"].clone());
                 }
             }
         }
+        let mut tool_results = Vec::new();
         for (id, result) in ids.into_iter().zip(results) {
-            context
-                .push(json!({ "role": "tool", "tool_call_id": id, "content": result.into_text() }));
+            tool_results.push(
+                json!({ "type": "tool_result", "tool_use_id": id, "content": result.into_text() }),
+            );
         }
+        context.push(json!({ "role": "user", "content": tool_results }));
     }
 
     /// Removes what Gemma sometimes leaks into its text: a thinking block before `<channel|>`,

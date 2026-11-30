@@ -622,8 +622,9 @@ Rule: ${rule}
 Does the reply meet the rule? Answer "unknown" if you cannot tell.`;
   const schema = {
     type: "object",
-    properties: { verdict: { type: "string", enum: ["pass", "fail", "unknown"] }, reason: { type: "string", maxLength: 200 } },
+    properties: { verdict: { type: "string", enum: ["pass", "fail", "unknown"] }, reason: { type: "string" } },
     required: ["verdict", "reason"],
+    additionalProperties: false,
   };
   // The Worker's AI binding, through wrangler and its login. Workers AI sometimes times out. Each
   // try is a new request.
@@ -632,12 +633,17 @@ Does the reply meet the rule? Answer "unknown" if you cannot tell.`;
   for (let tries = 0; tries < 5; tries++) {
     if (tries > 0) await sleep(3_000);
     try {
-      const output = await judgeAi.run(MODEL, {
-        messages: [{ role: "user", content: prompt }],
-        response_format: { type: "json_schema", json_schema: schema },
-        chat_template_kwargs: { enable_thinking: false },
-      });
-      const content = output.choices?.[0]?.message?.content;
+      const output = await judgeAi.run(
+        MODEL,
+        {
+          messages: [{ role: "user", content: prompt }],
+          max_tokens: 1_000,
+          thinking: { type: "disabled" },
+          output_config: { format: { type: "json_schema", schema } },
+        },
+        { gateway: { id: "satchel", metadata: { step: "judge" } } },
+      );
+      const content = output.content?.find((block) => block.type === "text")?.text;
       if (content) {
         const { verdict, reason } = JSON.parse(content);
         return verdict === "fail" ? `the judge says: ${reason}` : null;
