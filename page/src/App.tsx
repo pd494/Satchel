@@ -4,6 +4,7 @@ import { loadPage, saveVisibility, signIn } from "@/api"
 import { Board } from "@/components/Board"
 import { MissingNotice, PrivateNotice } from "@/components/Notice"
 import { useToast } from "@/components/Toast"
+import type { Item } from "@/types"
 
 type Phase =
   | { name: "loading" }
@@ -11,6 +12,7 @@ type Phase =
   | { name: "ready"; isPublic: boolean; signedIn: boolean; signInFailed: boolean }
 
 const USERNAME = location.hostname.split(".")[0] ?? ""
+const ITEMS: Item[] = []
 
 async function signInFromLink() {
   const params = new URLSearchParams(location.search)
@@ -75,6 +77,7 @@ export function App() {
     return (
       <Board
         username={USERNAME}
+        items={ITEMS}
         isPublic={phase.isPublic}
         signedIn={phase.signedIn}
         onVisibilityChange={changeVisibility}
