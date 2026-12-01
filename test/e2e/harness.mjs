@@ -4,7 +4,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createHmac, randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
-import { createServer } from "node:http";
+import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -97,6 +97,7 @@ export async function startWorker(args) {
     [
       "wrangler", "dev",
       "--port", String(WORKER_PORT),
+      "--infer-origin-from-routes=false",
       "--persist-to", storage,
       "--var", `LINQ_API:http://127.0.0.1:${linqPort}`,
       "--var", `LINQ_CDN:http://127.0.0.1:${linqPort}`,
@@ -121,6 +122,26 @@ export async function startWorker(args) {
     await sleep(2_000);
   }
   throw new Error("wrangler dev did not start");
+}
+
+/** Requests `path` on the page of username `name`, as a browser on that page would. Returns the
+ * status, the session cookie it set, and the body. */
+export function page(name, path, { method = "GET", body, cookie } = {}) {
+  const headers = { host: `${name}.textsatchel.com`, origin: `https://${name}.textsatchel.com` };
+  if (cookie) headers.cookie = cookie;
+  if (body) headers["content-type"] = "application/json";
+  return new Promise((resolve, reject) => {
+    const req = request({ host: "127.0.0.1", port: WORKER_PORT, method, path, headers }, (res) => {
+      let text = "";
+      res.on("data", (chunk) => (text += chunk));
+      res.on("end", () => {
+        const session = (res.headers["set-cookie"] ?? []).map((line) => line.split(";")[0]).find((pair) => pair.startsWith("__Host-session="));
+        resolve({ status: res.statusCode, type: res.headers["content-type"] ?? "", cookie: session ?? null, text });
+      });
+    });
+    req.on("error", reject);
+    req.end(body ? JSON.stringify(body) : undefined);
+  });
 }
 
 export function newUser() {
