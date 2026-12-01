@@ -3,6 +3,7 @@
 @theme {
   --breakpoint-*: initial;
   --breakpoint-desk: 700px;
+  --breakpoint-wide: 1000px;
 
   --color-blue: #0b84fe;
   --color-tint: #f2f2f4;
