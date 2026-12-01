@@ -1,6 +1,5 @@
 use crate::user::{Usernames, RESERVED_SUBDOMAINS};
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use worker::{Env, Error, Headers, Method, Request, RequestInit, Response, Result, Url};
+use worker::{Env, Headers, Method, Request, RequestInit, Response, Result, Url};
 
 pub const PAGE_DOMAIN: &str = "textsatchel.com";
 const MAX_BODY_BYTES: usize = 1_024;
@@ -18,12 +17,6 @@ impl Page {
             return None;
         }
         Some(name)
-    }
-
-    pub fn random_token(bytes: usize) -> Result<String> {
-        let mut random = vec![0u8; bytes];
-        getrandom::getrandom(&mut random).map_err(|error| Error::RustError(error.to_string()))?;
-        Ok(URL_SAFE_NO_PAD.encode(random))
     }
 
     // An `/api/` request goes to the user's Durable Object as a new request with only the cookie

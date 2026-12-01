@@ -3,7 +3,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use jiff::{tz::TimeZone, Span, Timestamp, ZonedDateTime};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use worker::{Result, SqlStorage, SqlStorageValue};
+use worker::{Error, Result, SqlStorage, SqlStorageValue};
 /// ```text
 /// +----+-----------+------------------+----------+----------+----------+------+------------+
 /// | id | role      | content          | event_id | reply_to | attempts | sent | created_at |
@@ -365,14 +365,15 @@ impl Db {
         Ok(self.setting("page")?.as_deref() == Some("public"))
     }
 
-    pub fn add_sign_in_token(&self, token: &str, lifetime_seconds: i64) -> Result<()> {
+    pub fn new_sign_in_token(&self, lifetime_seconds: i64) -> Result<String> {
+        let token = Self::random_token(16)?;
         let insert_query =
             "INSERT INTO sign_in_tokens (token_hash, expires_at) VALUES (?, unixepoch() + ?)";
         self.sql.exec(
             insert_query,
-            Some(vec![Self::hash(token).into(), lifetime_seconds.into()]),
+            Some(vec![Self::hash(&token).into(), lifetime_seconds.into()]),
         )?;
-        Ok(())
+        Ok(token)
     }
 
     pub fn take_sign_in_token(&self, token: &str) -> Result<bool> {
@@ -386,16 +387,17 @@ impl Db {
         Ok(!found.is_empty())
     }
 
-    pub fn add_session(&self, session: &str, lifetime_seconds: i64) -> Result<()> {
+    pub fn new_session(&self, lifetime_seconds: i64) -> Result<String> {
+        let session = Self::random_token(32)?;
         let expired_query = "DELETE FROM sessions WHERE expires_at <= unixepoch()";
         self.sql.exec(expired_query, None)?;
         let insert_query =
             "INSERT INTO sessions (token_hash, expires_at) VALUES (?, unixepoch() + ?)";
         self.sql.exec(
             insert_query,
-            Some(vec![Self::hash(session).into(), lifetime_seconds.into()]),
+            Some(vec![Self::hash(&session).into(), lifetime_seconds.into()]),
         )?;
-        Ok(())
+        Ok(session)
     }
 
     pub fn has_session(&self, session: &str) -> Result<bool> {
@@ -406,6 +408,12 @@ impl Db {
             .exec(select_query, Some(vec![Self::hash(session).into()]))?
             .to_array()?;
         Ok(!found.is_empty())
+    }
+
+    fn random_token(bytes: usize) -> Result<String> {
+        let mut random = vec![0u8; bytes];
+        getrandom::getrandom(&mut random).map_err(|error| Error::RustError(error.to_string()))?;
+        Ok(URL_SAFE_NO_PAD.encode(random))
     }
 
     fn hash(token: &str) -> String {

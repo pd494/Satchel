@@ -1,6 +1,5 @@
 use crate::db::{Db, SettingChange};
 use crate::harness::Harness;
-use crate::page::Page;
 use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::json;
@@ -162,8 +161,7 @@ impl User {
             let expired = json!({ "error": "This sign-in link expired or was already used." });
             return Ok(Self::json(expired)?.with_status(401));
         }
-        let session = Page::random_token(32)?;
-        self.harness.db.add_session(&session, SESSION_SECONDS)?;
+        let session = self.harness.db.new_session(SESSION_SECONDS)?;
         let mut response = Self::json(json!({ "signed_in": true }))?;
         response.headers_mut().set(
             "set-cookie",

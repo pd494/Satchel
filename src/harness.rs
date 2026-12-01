@@ -2,7 +2,7 @@ use crate::agent::Agent;
 use crate::db::{Db, Role, Row, Saved, Setting, SettingChange, Summary, Turn, UnansweredMessage};
 use crate::linq::{LinqClient, Part};
 use crate::media::{File, Kind, Link, Note, Reader};
-use crate::page::{Page, PAGE_DOMAIN};
+use crate::page::PAGE_DOMAIN;
 use crate::tools::{Remind, Search, Tapback, ToolCall, ToolResult};
 use crate::user::Usernames;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
@@ -297,8 +297,7 @@ impl Harness {
     }
 
     fn page_link(&self, username: &str) -> Result<String> {
-        let token = Page::random_token(16)?;
-        self.db.add_sign_in_token(&token, SIGN_IN_TOKEN_SECONDS)?;
+        let token = self.db.new_sign_in_token(SIGN_IN_TOKEN_SECONDS)?;
         Ok(format!("https://{username}.{PAGE_DOMAIN}/?token={token}"))
     }
 
