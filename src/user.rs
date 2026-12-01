@@ -1,4 +1,4 @@
-use crate::db::{Db, SettingChange};
+use crate::db::{Db, SettingChange, Token};
 use crate::harness::Harness;
 use jiff::Timestamp;
 use serde::Deserialize;
@@ -13,7 +13,6 @@ const SPACE_ID_HEADER: &str = "x-space-id";
 /// Storage key for the space the alarm replies into.
 const SPACE_ID_KEY: &str = "space_id";
 const SESSION_COOKIE: &str = "__Host-session";
-const SESSION_SECONDS: i64 = 365 * 24 * 60 * 60;
 pub const RESERVED_SUBDOMAINS: [&str; 9] = [
     "api", "dev", "webhook", "www", "app", "my", "mail", "admin", "help",
 ];
@@ -161,11 +160,12 @@ impl User {
             let expired = json!({ "error": "This sign-in link expired or was already used." });
             return Ok(Self::json(expired)?.with_status(401));
         }
-        let session = self.harness.db.new_session(SESSION_SECONDS)?;
+        let session = self.harness.db.new_token(Token::Session)?;
+        let max_age = Token::Session.lifetime_seconds();
         let mut response = Self::json(json!({ "signed_in": true }))?;
         response.headers_mut().set(
             "set-cookie",
-            &format!("{SESSION_COOKIE}={session}; Path=/; Max-Age={SESSION_SECONDS}; HttpOnly; Secure; SameSite=Lax"),
+            &format!("{SESSION_COOKIE}={session}; Path=/; Max-Age={max_age}; HttpOnly; Secure; SameSite=Lax"),
         )?;
         Ok(response)
     }

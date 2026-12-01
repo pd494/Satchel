@@ -83,6 +83,34 @@ CREATE TABLE IF NOT EXISTS summary (
 ) STRICT;
 "#;
 
+pub enum Token {
+    SignIn,
+    Session,
+}
+
+impl Token {
+    pub fn lifetime_seconds(&self) -> i64 {
+        match self {
+            Token::SignIn => 10 * 60,
+            Token::Session => 365 * 24 * 60 * 60,
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        match self {
+            Token::SignIn => 16,
+            Token::Session => 32,
+        }
+    }
+
+    fn table(&self) -> &'static str {
+        match self {
+            Token::SignIn => "sign_in_tokens",
+            Token::Session => "sessions",
+        }
+    }
+}
+
 pub struct Db {
     sql: SqlStorage,
 }
@@ -365,39 +393,33 @@ impl Db {
         Ok(self.setting("page")?.as_deref() == Some("public"))
     }
 
-    pub fn new_sign_in_token(&self, lifetime_seconds: i64) -> Result<String> {
-        let token = Self::random_token(16)?;
+    pub fn new_token(&self, kind: Token) -> Result<String> {
+        let mut random = vec![0u8; kind.bytes()];
+        getrandom::getrandom(&mut random).map_err(|error| Error::RustError(error.to_string()))?;
+        let token = URL_SAFE_NO_PAD.encode(random);
+        let table = kind.table();
+        let expired_query = format!("DELETE FROM {table} WHERE expires_at <= unixepoch()");
+        self.sql.exec(&expired_query, None)?;
         let insert_query =
-            "INSERT INTO sign_in_tokens (token_hash, expires_at) VALUES (?, unixepoch() + ?)";
+            format!("INSERT INTO {table} (token_hash, expires_at) VALUES (?, unixepoch() + ?)");
         self.sql.exec(
-            insert_query,
-            Some(vec![Self::hash(&token).into(), lifetime_seconds.into()]),
+            &insert_query,
+            Some(vec![
+                Self::hash(&token).into(),
+                kind.lifetime_seconds().into(),
+            ]),
         )?;
         Ok(token)
     }
 
     pub fn take_sign_in_token(&self, token: &str) -> Result<bool> {
-        let expired_query = "DELETE FROM sign_in_tokens WHERE expires_at <= unixepoch()";
-        self.sql.exec(expired_query, None)?;
-        let delete_query = "DELETE FROM sign_in_tokens WHERE token_hash = ? RETURNING expires_at";
+        let delete_query = "DELETE FROM sign_in_tokens \
+            WHERE token_hash = ? AND expires_at > unixepoch() RETURNING expires_at";
         let found: Vec<serde_json::Value> = self
             .sql
             .exec(delete_query, Some(vec![Self::hash(token).into()]))?
             .to_array()?;
         Ok(!found.is_empty())
-    }
-
-    pub fn new_session(&self, lifetime_seconds: i64) -> Result<String> {
-        let session = Self::random_token(32)?;
-        let expired_query = "DELETE FROM sessions WHERE expires_at <= unixepoch()";
-        self.sql.exec(expired_query, None)?;
-        let insert_query =
-            "INSERT INTO sessions (token_hash, expires_at) VALUES (?, unixepoch() + ?)";
-        self.sql.exec(
-            insert_query,
-            Some(vec![Self::hash(&session).into(), lifetime_seconds.into()]),
-        )?;
-        Ok(session)
     }
 
     pub fn has_session(&self, session: &str) -> Result<bool> {
@@ -408,12 +430,6 @@ impl Db {
             .exec(select_query, Some(vec![Self::hash(session).into()]))?
             .to_array()?;
         Ok(!found.is_empty())
-    }
-
-    fn random_token(bytes: usize) -> Result<String> {
-        let mut random = vec![0u8; bytes];
-        getrandom::getrandom(&mut random).map_err(|error| Error::RustError(error.to_string()))?;
-        Ok(URL_SAFE_NO_PAD.encode(random))
     }
 
     fn hash(token: &str) -> String {
