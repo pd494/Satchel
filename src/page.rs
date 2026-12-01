@@ -2,6 +2,10 @@ use crate::user::{Usernames, RESERVED_SUBDOMAINS};
 use worker::{Env, Headers, Method, Request, RequestInit, Response, Result, Url};
 
 pub const PAGE_DOMAIN: &str = "textsatchel.com";
+const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; \
+    style-src 'self' 'unsafe-inline' https://api.fontshare.com; font-src https://cdn.fontshare.com; \
+    img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; \
+    form-action 'self'";
 const MAX_BODY_BYTES: usize = 1_024;
 
 pub struct Page;
@@ -19,13 +23,26 @@ impl Page {
         Some(name)
     }
 
-    // An `/api/` request goes to the user's Durable Object as a new request with only the cookie
-    // and the body. No browser request can reach the text door, `POST /`.
+    // The page's files are the same for every user. An `/api/` request goes to the user's
+    // Durable Object as a new request with only the cookie and the body. No browser request can
+    // reach the text door, `POST /`.
     pub async fn respond(mut req: Request, env: &Env, name: &str) -> Result<Response> {
         let url = req.url()?;
         let path = url.path().to_string();
         if !path.starts_with("/api/") {
-            return Response::error("not found", 404);
+            if req.method() != Method::Get {
+                return Response::error("not found", 404);
+            }
+            let file = env.assets("ASSETS")?.fetch_request(req).await?;
+            let headers = Headers::new();
+            for (key, value) in file.headers().entries() {
+                headers.set(&key, &value)?;
+            }
+            headers.set("content-security-policy", CONTENT_SECURITY_POLICY)?;
+            headers.set("referrer-policy", "no-referrer")?;
+            headers.set("x-content-type-options", "nosniff")?;
+            headers.set("strict-transport-security", "max-age=31536000")?;
+            return Ok(file.with_headers(headers));
         }
 
         let usernames = env.d1("USERNAMES")?;

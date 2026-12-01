@@ -14,3 +14,5 @@ AGENTS.md
 landing/assets/
 /assets/
 dist/
+page/dist
+page/node_modules
