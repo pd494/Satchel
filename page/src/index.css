@@ -1,0 +1,110 @@
+@import "tailwindcss";
+
+@theme {
+  --breakpoint-*: initial;
+  --breakpoint-desk: 700px;
+
+  --color-blue: #0b84fe;
+  --color-tint: #f2f2f4;
+  --font-gs: "General Sans", -apple-system, sans-serif;
+
+  --ease-sheet: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-spring: cubic-bezier(0.34, 1.2, 0.64, 1);
+  --ease-soft: cubic-bezier(0.23, 1, 0.32, 1);
+
+  --animate-pop-in: pop-in 200ms var(--ease-soft) both;
+  --animate-pop-out: pop-out 120ms ease-out both;
+
+  @keyframes pop-in {
+    from {
+      opacity: 0;
+      transform: translateY(-4px) scale(0.96);
+    }
+  }
+  @keyframes pop-out {
+    to {
+      opacity: 0;
+      transform: translateY(-4px) scale(0.96);
+    }
+  }
+}
+
+@theme inline {
+  --color-ink: var(--ink);
+  --color-gray: var(--gray);
+}
+
+:root {
+  --ink: #0a0a0a;
+  --gray: #8e8e93;
+  --st: env(safe-area-inset-top, 0px);
+  --sr: env(safe-area-inset-right, 0px);
+  --sb: env(safe-area-inset-bottom, 0px);
+  --sl: env(safe-area-inset-left, 0px);
+}
+
+@media (min-width: 700px) {
+  :root {
+    --ink: #1d1d1f;
+    --gray: #86868b;
+  }
+}
+
+@layer base {
+  html {
+    height: 100%;
+    background: #000;
+    -webkit-text-size-adjust: 100%;
+  }
+  body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    font:
+      400 14px/1.35 -apple-system,
+      BlinkMacSystemFont,
+      "SF Pro Text",
+      system-ui,
+      sans-serif;
+    color: var(--ink);
+    -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
+  }
+  #root {
+    position: fixed;
+    inset: 0;
+  }
+  button {
+    cursor: pointer;
+  }
+  button,
+  a,
+  [role="button"] {
+    touch-action: manipulation;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+  button:focus-visible,
+  a:focus-visible,
+  [role="button"]:focus-visible {
+    outline: 2px solid var(--color-blue);
+    outline-offset: 2px;
+  }
+  @media (min-width: 700px) {
+    body {
+      font-size: 13px;
+    }
+    button {
+      cursor: default;
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+  }
+}
