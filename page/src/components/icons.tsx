@@ -115,3 +115,20 @@ export function CheckIcon({
     </svg>
   )
 }
+
+export function SearchIcon() {
+  return (
+    <svg className="size-4 flex-none desk:size-[14px]" viewBox="0 0 15 15" aria-hidden="true">
+      <circle cx="6.3" cy="6.3" r="5" fill="none" stroke="#8e8e93" strokeWidth="1.7" />
+      <path d="M10 10l3.8 3.8" stroke="#8e8e93" strokeWidth="1.7" strokeLinecap="round" />
+    </svg>
+  )
+}
+
+export function ChevronIcon({ className }: { className?: string }) {
+  return (
+    <svg className={className} width="10" height="7" viewBox="0 0 10 7" aria-hidden="true">
+      <path d="M1 1.2l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
