@@ -1,7 +1,9 @@
 use crate::media::Media;
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use jiff::{tz::TimeZone, Span, Timestamp, ZonedDateTime};
 use serde::{Deserialize, Serialize};
-use worker::{Result, SqlStorage, SqlStorageValue};
+use sha2::{Digest, Sha256};
+use worker::{Error, Result, SqlStorage, SqlStorageValue};
 /// ```text
 /// +----+-----------+------------------+----------+----------+----------+------+------------+
 /// | id | role      | content          | event_id | reply_to | attempts | sent | created_at |
@@ -64,12 +66,50 @@ CREATE TABLE IF NOT EXISTS settings (
     said_at INTEGER NOT NULL
 ) STRICT;
 
+CREATE TABLE IF NOT EXISTS sign_in_tokens (
+    token_hash TEXT PRIMARY KEY,
+    expires_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    expires_at INTEGER NOT NULL
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS summary (
     id      INTEGER PRIMARY KEY CHECK (id = 1),
     through INTEGER NOT NULL,
     text    TEXT NOT NULL
 ) STRICT;
 "#;
+
+pub enum Token {
+    SignIn,
+    Session,
+}
+
+impl Token {
+    pub fn lifetime_seconds(&self) -> i64 {
+        match self {
+            Token::SignIn => 10 * 60,
+            Token::Session => 365 * 24 * 60 * 60,
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        match self {
+            Token::SignIn => 16,
+            Token::Session => 32,
+        }
+    }
+
+    fn table(&self) -> &'static str {
+        match self {
+            Token::SignIn => "sign_in_tokens",
+            Token::Session => "sessions",
+        }
+    }
+}
 
 pub struct Db {
     sql: SqlStorage,
@@ -177,6 +217,9 @@ impl SettingChange {
         let breaks_line = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
         if key.chars().any(breaks_line) || value.chars().any(breaks_line) {
             return Err("the key and the value must each be one line".to_string());
+        }
+        if key == "page" && !matches!(value, "public" | "private") {
+            return Err("page is public or private".to_string());
         }
         if key == "time_zone" {
             if value.is_empty() {
@@ -344,6 +387,53 @@ impl Db {
             Some(vec![key.into(), value.into(), said_at.into()]),
         )?;
         Ok(())
+    }
+
+    pub fn page_is_public(&self) -> Result<bool> {
+        Ok(self.setting("page")?.as_deref() == Some("public"))
+    }
+
+    pub fn new_token(&self, kind: Token) -> Result<String> {
+        let mut random = vec![0u8; kind.bytes()];
+        getrandom::getrandom(&mut random).map_err(|error| Error::RustError(error.to_string()))?;
+        let token = URL_SAFE_NO_PAD.encode(random);
+        let table = kind.table();
+        let expired_query = format!("DELETE FROM {table} WHERE expires_at <= unixepoch()");
+        self.sql.exec(&expired_query, None)?;
+        let insert_query =
+            format!("INSERT INTO {table} (token_hash, expires_at) VALUES (?, unixepoch() + ?)");
+        self.sql.exec(
+            &insert_query,
+            Some(vec![
+                Self::hash(&token).into(),
+                kind.lifetime_seconds().into(),
+            ]),
+        )?;
+        Ok(token)
+    }
+
+    pub fn take_sign_in_token(&self, token: &str) -> Result<bool> {
+        let delete_query = "DELETE FROM sign_in_tokens \
+            WHERE token_hash = ? AND expires_at > unixepoch() RETURNING expires_at";
+        let found: Vec<serde_json::Value> = self
+            .sql
+            .exec(delete_query, Some(vec![Self::hash(token).into()]))?
+            .to_array()?;
+        Ok(!found.is_empty())
+    }
+
+    pub fn has_session(&self, session: &str) -> Result<bool> {
+        let select_query =
+            "SELECT expires_at FROM sessions WHERE token_hash = ? AND expires_at > unixepoch()";
+        let found: Vec<serde_json::Value> = self
+            .sql
+            .exec(select_query, Some(vec![Self::hash(session).into()]))?
+            .to_array()?;
+        Ok(!found.is_empty())
+    }
+
+    fn hash(token: &str) -> String {
+        URL_SAFE_NO_PAD.encode(Sha256::digest(token.as_bytes()))
     }
 
     pub fn summary(&self) -> Result<Option<Summary>> {

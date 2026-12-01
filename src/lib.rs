@@ -3,16 +3,23 @@ pub mod db;
 mod harness;
 pub mod linq;
 mod media;
+mod page;
 mod tools;
 pub mod user;
 
 use linq::{LinqRequestOutcome, LinqWebhook};
+use page::Page;
 use user::User;
 use worker::{event, Context, Env, Method, Request, Response, Result};
 
 /// Worker entry point and HTTP routing.
 #[event(fetch)]
 async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
+    let url = req.url()?;
+    if let Some(name) = Page::name(url.host_str().unwrap_or_default()) {
+        return Page::respond(req, &env, name).await;
+    }
+
     match (req.method(), req.path().as_str()) {
         (Method::Get, "/") => return Response::ok("hello world"),
         (Method::Post, "/webhook") => {}

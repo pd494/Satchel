@@ -28,7 +28,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { getPlatformProxy } from "wrangler";
-import { describe, eventOf, file, linq, newUser, sleep, startWorker, stop, summarize, userDatabases, username, webhook } from "./harness.mjs";
+import { describe, eventOf, file, linq, newUser, page, sleep, startWorker, stop, summarize, userDatabases, username, webhook } from "./harness.mjs";
 
 const REPLY_TIMEOUT_MS = 180_000;
 const QUIET_MS = 5_000;
@@ -97,10 +97,12 @@ const ramble = (n) => {
 // with or without the 👍 that every saved link gets. any: any reply.
 // file: the file with the needle as its id is sent back. voice: the same, as a voice memo.
 // link: the needle is sent as a link.
+// page: a link to the page of the needle, a username, that signs in once.
 // A null message sends nothing. The case waits for a reminder to fire. A list of messages is sent
 // back to back, as one burst.
 // after: what holds after the turn. `pending`: the number of pending reminders. `saved`: a saved URL.
 // `context`: words the saved URL's context must contain. `absent`: words the reply must not contain.
+// `visibility`: "public" or "private", what the user's page is to a browser that is not signed in.
 // `judge`: a rule the reply must meet, for what words alone cannot check. The model grades the reply
 // against it and may answer "unknown", which passes.
 // `duplicate`: Linq delivers the message again, with the same event id, after Satchel replied.
@@ -145,10 +147,20 @@ const SCENARIOS = [
       ["taken-confirm", "{taken}", "text-only", "{taken} is taken"],
       ["pick-name", "{name}", "text-only", "type {name} again"],
       ["mismatched-confirmation", "{other}", "text-only", "type {other} again"],
-      ["confirm-name", "{other}", "link", "https://{other}.textsatchel.com/"],
+      ["confirm-name", "{other}", "page", "{other}"],
       ["reset-intro", "reset", "text-only", "pick a username"],
       ["name-after-reset", "{other}", "text-only", "type {other} again"],
-      ["claim-after-reset", "{other}", "link", "https://{other}.textsatchel.com/"],
+      ["claim-after-reset", "{other}", "page", "{other}"],
+    ],
+  },
+  {
+    name: "page",
+    intent: "Send a link that signs the user in to their page when they ask for it. The page is private until they ask to make it public, and private again when they ask.",
+    chain: true,
+    cases: [
+      ["ask-for-page", "can you send me my page", "page", "{name}", { visibility: "private" }],
+      ["make-public", "make my page public", "text-only", "", { visibility: "public", judge: "The reply says anyone with the link can see their page." }],
+      ["make-private", "actually make it private again", "text-only", "", { visibility: "private" }],
     ],
   },
   {
@@ -467,6 +479,33 @@ function check(kind, needle, summary) {
   if (kind === "file" && !summary.files.includes(needle)) return "did not send the saved file";
   if (kind === "voice" && !summary.voices.includes(needle)) return "did not send the saved voice memo";
   if (kind === "link" && !summary.links.includes(needle)) return `did not send ${needle}`;
+  if (kind === "page" && summary.reactions.length > 0) return "reacted";
+  if (kind === "page" && sentFile) return "sent a file";
+  return null;
+}
+
+/** Signs in to the page of `name` with the link in the reply, once, then once more. */
+async function checkPage(name, summary) {
+  const prefix = `https://${name}.textsatchel.com/?token=`;
+  const link = summary.links.find((url) => url.startsWith(prefix));
+  if (!link) return `did not send a sign-in link to ${name}'s page`;
+  const token = link.slice(prefix.length);
+  const first = await page(name, "/api/sign-in", { method: "POST", body: { token } });
+  if (first.status !== 200 || !first.cookie) return `the link did not sign in: ${first.status} ${first.text}`;
+  const state = JSON.parse((await page(name, "/api/page", { cookie: first.cookie })).text);
+  if (!state.signed_in) return "the page does not know the signed-in browser";
+  const again = await page(name, "/api/sign-in", { method: "POST", body: { token } });
+  if (again.status !== 401) return `the link signed in twice: ${again.status}`;
+  return null;
+}
+
+/** What the page of `name` is to a browser that is not signed in. */
+async function checkVisibility(name, visibility) {
+  const response = await page(name, "/api/page");
+  if (response.status !== 200) return `the page returned ${response.status}`;
+  const state = JSON.parse(response.text);
+  if (state.signed_in) return "a browser with no cookie is signed in";
+  if (state.public !== (visibility === "public")) return `the page is ${state.public ? "public" : "private"}, not ${visibility}`;
   return null;
 }
 
@@ -496,7 +535,7 @@ async function claim(user, name, label) {
     const eventId = await send(user, `${label}-${step}`, name);
     summary = summarize(await reply(start), eventId);
   }
-  if (!summary.links.includes(`https://${name}.textsatchel.com/`)) throw new Error(`could not claim ${name}: ${describe(summary)}`);
+  if (!summary.links.some((url) => url.startsWith(`https://${name}.textsatchel.com/?token=`))) throw new Error(`could not claim ${name}: ${describe(summary)}`);
 }
 
 async function claimTaken() {
@@ -662,6 +701,8 @@ function expected(kind, needle, after) {
   let reply = words[kind];
   if ((kind === "text-only" || kind === "text") && needle) reply = `a text with "${needle}"`;
   if (kind === "link") reply = `${needle} sent as a link`;
+  if (kind === "page") reply = `a link that signs in to the page of ${needle}`;
+  if (after?.visibility) reply += `, and the page is ${after.visibility}`;
   if (after?.absent) reply += `, without "${after.absent}"`;
   if (after?.judge) reply += `. ${after.judge}`;
   return reply;
@@ -787,6 +828,8 @@ async function runScenario(scenario) {
       if (caseOf.has(event)) fail(caseOf.get(event), "replied again after the turn ended", false);
     }
     let reason = check(kind, fill(needle, user), summary) ?? duplicateReason ?? checkAfter(after, greeting, summary);
+    if (!reason && kind === "page") reason = await checkPage(fill(needle, user), summary);
+    if (!reason && after?.visibility) reason = await checkVisibility(user.name, after.visibility);
     if (!reason && after?.judge) reason = await judge(after.judge, message, describe(summary));
     if (reason) fail(name, reason, scenario.chain && broken);
     broken ||= Boolean(reason);
