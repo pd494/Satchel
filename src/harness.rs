@@ -3,8 +3,8 @@ use crate::db::{
     Db, Role, Row, Saved, Setting, SettingChange, Summary, Token, Turn, UnansweredMessage,
 };
 use crate::linq::{LinqClient, Part};
-use crate::media::{File, Kind, Link, Note, Reader};
-use crate::page::PAGE_DOMAIN;
+use crate::media::{File, Kind, Link, Media, Note, Read, Reader};
+use crate::page::{Viewers, PAGE_DOMAIN};
 use crate::tools::{Remind, Search, Tapback, ToolCall, ToolResult};
 use crate::user::Usernames;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
@@ -94,16 +94,18 @@ pub struct Harness {
     linq: LinqClient,
     reader: Reader,
     pub usernames: Usernames,
+    pub viewers: Viewers,
 }
 
 impl Harness {
-    pub fn new(sql: SqlStorage, env: &Env, usernames: Usernames) -> Result<Self> {
+    pub fn new(sql: SqlStorage, env: &Env, usernames: Usernames, viewers: Viewers) -> Result<Self> {
         Ok(Self {
             db: Db::open(sql)?,
             agent: Agent::from_env(env)?,
             linq: LinqClient::from_env(env)?,
             reader: Reader::from_env(env)?,
             usernames,
+            viewers,
         })
     }
 
@@ -137,7 +139,8 @@ impl Harness {
 
             self.db.save_user_message(&event_id, &content)?;
             let next = reminder.next_fire(&zone)?;
-            self.db.set_reminder(reminder.id, next.as_ref())?;
+            let row = self.db.set_reminder(reminder.id, next.as_ref())?;
+            self.viewers.send(&row);
         }
 
         Ok(())
@@ -543,15 +546,15 @@ impl Harness {
         let mut text = String::new();
         let mut images = Vec::new();
         for link in links {
-            let (page, media) = self.reader.read(&link.url, None, &self.agent).await;
-            if let Some((mime, bytes)) = media {
+            let read = self.reader.read(&link.url, None, &self.agent).await;
+            if let Some((mime, bytes)) = read.media {
                 if mime.starts_with("image/") {
                     images.push((mime, bytes));
                 }
             }
             text += &format!(
-                "\nNot saved, since the user only asked about it: {}: {page}",
-                link.url
+                "\nNot saved, since the user only asked about it: {}: {}",
+                link.url, read.text
             );
         }
         (text, images)
@@ -744,8 +747,9 @@ impl Harness {
         Ok(())
     }
 
-    /// Adds `note` to each saved URL, then reads and embeds it. Without URLs, saves `note` on its
-    /// own. Returns each item's search text for the model to check.
+    /// Reads and embeds each URL with `note` and the words saved with it before, then saves it and
+    /// sends it to the open pages. Without URLs, saves `note` on its own. Returns each item's search
+    /// text for the model to check.
     async fn save(
         &self,
         message_id: i64,
@@ -785,37 +789,58 @@ impl Harness {
             let Some(link) = Link::find_all(url).pop() else {
                 return Ok(ToolResult::Error(format!("{url} is not a URL")));
             };
-            match File::parse(link.url.as_str()) {
-                Some(file) => self.db.insert_saved(message_id, &file)?,
-                None => self.db.insert_saved(message_id, &link)?,
+            let saved_words = self
+                .db
+                .saved(link.url.as_str())?
+                .and_then(|row| row.context);
+            let context = match (saved_words, note) {
+                (Some(words), Some(note))
+                    if format!("\n{words}\n").contains(&format!("\n{note}\n")) =>
+                {
+                    Some(words)
+                }
+                (Some(words), Some(note)) => Some(format!("{words}\n{note}")),
+                (words, None) => words,
+                (None, Some(note)) => Some(note.to_string()),
             };
-            let Some(row) = self.db.add_context(link.url.as_str(), note)? else {
-                return Ok(ToolResult::Error(format!("{url} is not saved")));
-            };
-            let user_words = match &row.context {
+            let user_words = match &context {
                 Some(words) => format!(" (the user texted \"{words}\")"),
                 None => String::new(),
             };
-            let (text, mut media) = self.reader.read(&link.url, row.context, &self.agent).await;
+
+            let mut read = self
+                .reader
+                .read(&link.url, context.clone(), &self.agent)
+                .await;
             let vector = match self
                 .agent
-                .embed(Agent::SAVED_ITEM, &text, media.as_ref())
+                .embed(Agent::SAVED_ITEM, &read.text, read.media.as_ref())
                 .await
             {
-                Err(error) if media.take().is_some() => {
+                Err(error) if read.media.take().is_some() => {
                     console_error!("embed {url} with its media failed: {error}");
-                    self.agent.embed(Agent::SAVED_ITEM, &text, None).await?
+                    self.agent
+                        .embed(Agent::SAVED_ITEM, &read.text, None)
+                        .await?
                 }
                 vector => vector?,
             };
-            self.db.set_read(row.id, &text, vector)?;
-            let media = media.map_or(String::new(), |(mime, _)| {
+            let media = read.media.take().map_or(String::new(), |(mime, _)| {
                 format!(
                     " (plus the {} itself)",
                     mime.split('/').next().unwrap_or_default()
                 )
             });
-            items.push(format!("- {url}{user_words}: {text}{media}"));
+            items.push(format!("- {url}{user_words}: {}{media}", read.text));
+            let file = File::parse(link.url.as_str());
+            let item: &dyn Media = match &file {
+                Some(file) => file,
+                None => &link,
+            };
+            let row =
+                self.db
+                    .insert_saved(message_id, item, context.as_deref(), Some((read, vector)))?;
+            self.viewers.send(&row);
         }
 
         if !older_urls.is_empty() {
@@ -825,9 +850,18 @@ impl Harness {
             ));
         }
         if let Some(note) = note.filter(|_| urls_to_save.is_empty()) {
-            let id = self.db.insert_saved(message_id, &Note(note.to_string()))?;
             let vector = self.agent.embed(Agent::SAVED_ITEM, note, None).await?;
-            self.db.set_read(id, note, vector)?;
+            let read = Read {
+                text: note.to_string(),
+                ..Read::default()
+            };
+            let row = self.db.insert_saved(
+                message_id,
+                &Note(note.to_string()),
+                None,
+                Some((read, vector)),
+            )?;
+            self.viewers.send(&row);
             items.push(format!("- note: {note}"));
         }
 
@@ -844,8 +878,7 @@ impl Harness {
         let saved_zone = self.time_zone()?;
         let now = Timestamp::now().as_second();
         if let (Some(zone), None) = (&remind.at_zone, &saved_zone) {
-            self.db
-                .change_setting(&SettingChange::TimeZone(zone.clone()), now)?;
+            self.change_setting(&SettingChange::TimeZone(zone.clone()))?;
             // The "Now:" line was in UTC. A date such as "tomorrow" worked out from it is right
             // when the date in the user's zone is the same.
             let utc_date = Timestamp::now().to_zoned_datetime(TimeZone::UTC).date();
@@ -866,9 +899,11 @@ impl Harness {
 
         let id = match remind.id {
             Some(id) => id,
-            None => self
-                .db
-                .insert_saved(message_id, &Note(remind.note.clone()))?,
+            None => {
+                self.db
+                    .insert_saved(message_id, &Note(remind.note.clone()), None, None)?
+                    .id
+            }
         };
         let reply = match self.db.reminder(id)? {
             Some(old) => {
@@ -890,7 +925,8 @@ impl Harness {
             None => "ok".to_string(),
         };
 
-        self.db.set_reminder(id, Some(&remind.schedule))?;
+        let row = self.db.set_reminder(id, Some(&remind.schedule))?;
+        self.viewers.send(&row);
         Ok(ToolResult::Done(reply))
     }
 
@@ -907,11 +943,23 @@ impl Harness {
         let Some(reminder) = self.db.reminder(id)? else {
             return Ok(ToolResult::Error(NOT_PENDING.to_string()));
         };
-        self.db.set_reminder(id, None)?;
+        let row = self.db.set_reminder(id, None)?;
+        self.viewers.send(&row);
         Ok(ToolResult::Done(format!(
             "ok, canceled the \"{}\" reminder. Tell the user.",
             reminder.content
         )))
+    }
+
+    /// Changes a setting now. A change to `page` closes every open page, which then asks again
+    /// whether it may show the items.
+    pub fn change_setting(&self, change: &SettingChange) -> Result<()> {
+        self.db
+            .change_setting(change, Timestamp::now().as_second())?;
+        if change.key() == "page" {
+            self.viewers.close_all();
+        }
+        Ok(())
     }
 
     fn settings(&self, key: &str, value: &str) -> Result<ToolResult> {
@@ -919,8 +967,7 @@ impl Harness {
             Ok(change) => change,
             Err(error) => return Ok(ToolResult::Error(error)),
         };
-        self.db
-            .change_setting(&change, Timestamp::now().as_second())?;
+        self.change_setting(&change)?;
         let reply = match &change {
             SettingChange::TimeZone(zone) => format!("ok. {}", Self::now_line(Some(zone))?),
             SettingChange::Set { .. } => "ok".to_string(),
@@ -1097,6 +1144,9 @@ impl Harness {
             .save_compaction(&messages_before_compaction, &new_summary, &facts)?
         {
             console_error!("a reset deleted the chat during compaction");
+        }
+        if facts.iter().any(|fact| fact.key() == "page") {
+            self.viewers.close_all();
         }
         Ok(())
     }

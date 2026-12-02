@@ -39,9 +39,19 @@ const JSON_LD: &str = "script[type='application/ld+json']";
 /// A Durable Object has 128 MB, and bytes are copied a few times on the way to the model.
 const MAX_BYTES: usize = 10_000_000;
 const TIMEOUT_MS: u32 = 10_000;
+/// A Durable Object's SQLite holds at most 2 MB in one value.
+const MAX_IMAGE_BYTES: usize = 1_000_000;
 
-/// Extracted text and optional `(mime, bytes)` image or video to embed with it.
-pub type Read = (String, Option<(String, Vec<u8>)>);
+#[derive(Default)]
+pub struct Read {
+    pub text: String,
+    /// The item's name on the page: a page's title, a contact's name, or what a voice memo says.
+    pub title: Option<String>,
+    /// A `(mime, bytes)` image or video to embed with the text.
+    pub media: Option<(String, Vec<u8>)>,
+    /// A JPEG preview for the page, and its width over its height.
+    pub image: Option<(Vec<u8>, f64)>,
+}
 
 pub struct Reader {
     images: Images,
@@ -67,7 +77,7 @@ impl Reader {
     pub async fn read(&self, url: &Url, context: Option<String>, agent: &Agent) -> Read {
         let is_file = File::parse(url.as_str()).is_some();
         let read = self.try_read(url, is_file, agent).await;
-        let (text, media) = read.unwrap_or_else(|error| {
+        let read = read.unwrap_or_else(|error| {
             console_error!("read {url} failed: {error}");
             Read::default()
         });
@@ -77,10 +87,25 @@ impl Reader {
             .map(String::from)
             .unwrap_or_else(|_| raw.into());
         let mut words: Vec<&str> = context.as_deref().into_iter().collect();
-        words.push(text.trim());
+        words.push(read.text.trim());
         words.extend(source.split(|c: char| !c.is_alphanumeric()));
         words.retain(|word| !word.is_empty());
-        (words.join(" "), media)
+        let image = match &read.media {
+            Some((mime, jpeg)) if mime == "image/jpeg" && jpeg.len() <= MAX_IMAGE_BYTES => {
+                match imagesize::blob_size(jpeg) {
+                    Ok(size) if size.height > 0 => {
+                        Some((jpeg.clone(), size.width as f64 / size.height as f64))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        Read {
+            text: words.join(" "),
+            image,
+            ..read
+        }
     }
 
     async fn try_read(&self, url: &Url, is_file: bool, agent: &Agent) -> Result<Read> {
@@ -97,9 +122,27 @@ impl Reader {
             _ => mime_guess::from_path(name).first_or_octet_stream(),
         };
         let essence = mime.essence_str();
-        Ok(match (mime.type_().as_str(), mime.subtype().as_str()) {
+        let (text, media) = match (mime.type_().as_str(), mime.subtype().as_str()) {
             ("text", "html") => return self.page(url, &final_url, &bytes).await,
-            ("text", sub) if sub.contains("vcard") => (Self::vcard(&bytes), None),
+            ("text", sub) if sub.contains("vcard") => {
+                let card = Self::vcard(&bytes);
+                let mut name = None;
+                for line in card.lines() {
+                    let Some((key, value)) = line.split_once(':') else {
+                        continue;
+                    };
+                    let property = key.split(';').next().unwrap_or_default();
+                    if property.eq_ignore_ascii_case("FN") && !value.trim().is_empty() {
+                        name = Some(value.trim().to_string());
+                        break;
+                    }
+                }
+                return Ok(Read {
+                    text: card,
+                    title: name,
+                    ..Read::default()
+                });
+            }
             ("text", _) => (String::from_utf8_lossy(&bytes).into(), None),
             ("image", _) => {
                 // A failed reading keeps the image, which is still embedded and found by meaning.
@@ -128,8 +171,20 @@ impl Reader {
                 }
                 (video_text.join("\n"), Some(video))
             }
-            ("audio", _) => (agent.transcribe(&bytes).await?, None),
+            ("audio", _) => {
+                let speech = agent.transcribe(&bytes).await?;
+                return Ok(Read {
+                    title: Some(speech.clone()),
+                    text: speech,
+                    ..Read::default()
+                });
+            }
             _ => (agent.read_document(name, essence, &bytes).await?, None),
+        };
+        Ok(Read {
+            text,
+            media,
+            ..Read::default()
         })
     }
 
@@ -159,7 +214,8 @@ impl Reader {
         let field = |k: &str| oembed[k].as_str();
         let title = title.into_inner();
         let fallback = title.split('\0').next().unwrap_or_default();
-        let mut text = vec![pick("og:title").or(field("title")).unwrap_or(fallback)];
+        let page_title = Self::decode(pick("og:title").or(field("title")).unwrap_or(fallback));
+        let mut text = vec![page_title.as_str()];
         text.extend(pick("og:description").or(pick("description")));
         text.extend(field("author_name"));
         let html = field("html").unwrap_or_default();
@@ -173,7 +229,12 @@ impl Reader {
             let src = base.join(&Self::decode(src.ok_or("no image")?))?;
             self.jpeg(Self::get(src.as_str()).await?.2).await
         };
-        Ok((Self::decode(&text), image.await.ok()))
+        Ok(Read {
+            text: Self::decode(&text),
+            title: Some(page_title).filter(|title| !title.is_empty()),
+            media: image.await.ok(),
+            image: None,
+        })
     }
 
     async fn oembed(&self, url: &Url) -> Result<Value> {

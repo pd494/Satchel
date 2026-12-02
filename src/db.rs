@@ -1,4 +1,4 @@
-use crate::media::Media;
+use crate::media::{Media, Read};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use jiff::{tz::TimeZone, Span, Timestamp, ZonedDateTime};
 use serde::{Deserialize, Serialize};
@@ -49,13 +49,16 @@ CREATE TABLE IF NOT EXISTS saved (
     description TEXT,
     context     TEXT,
     vector      BLOB,
+    image       BLOB,
+    image_ratio REAL,
     data        TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(data)),
     attempts    INTEGER NOT NULL DEFAULT 0,
     created_at  INTEGER NOT NULL DEFAULT (unixepoch()),
     due_at      INTEGER,
     repeat      TEXT,
     until_at    INTEGER,
-    UNIQUE (content)
+    UNIQUE (content),
+    CHECK ((image IS NULL) = (image_ratio IS NULL))
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS saved_due ON saved (due_at) WHERE due_at IS NOT NULL;
@@ -121,7 +124,11 @@ const REMINDERS: &str = "SELECT r.id, r.content, r.due_at, r.repeat, r.until_at,
     WHERE u.message_id = r.message_id AND u.media != 'note') AS urls \
     FROM saved AS r WHERE r.due_at IS NOT NULL";
 
-const SAVED: &str = "id, media, content, context, description, created_at, vector";
+const SAVED: &str = "id, media, content, title, context, description, created_at, due_at, \
+    image_ratio, vector";
+
+const PAGE_SIZE: i64 = 200;
+const PAGE_DESCRIPTION_CHARS: i64 = 500;
 
 const ROW: &str = "SELECT chat.id, chat.turn, chat.role, chat.content, chat.created_at FROM chat";
 
@@ -131,19 +138,36 @@ struct NextDue {
 }
 
 #[derive(Deserialize)]
+struct Image {
+    #[serde(with = "serde_bytes")]
+    image: Option<Vec<u8>>,
+}
+
+#[derive(Deserialize, Serialize)]
 pub struct Saved {
     pub id: i64,
     pub media: String,
     /// The URL of a link or file, or the text of a note.
     pub content: String,
+    pub title: Option<String>,
     /// The user's words about the item.
     pub context: Option<String>,
-    /// The search text from `set_read`.
+    /// The search text from reading the item.
     pub description: Option<String>,
     pub created_at: i64,
+    pub due_at: Option<i64>,
+    /// Width over height of the preview image, if there is one.
+    pub image_ratio: Option<f64>,
     /// Little-endian `f32` bytes from `Agent::embed`.
-    #[serde(with = "serde_bytes")]
+    #[serde(skip_serializing, deserialize_with = "serde_bytes::deserialize")]
     pub vector: Option<Vec<u8>>,
+}
+
+impl Saved {
+    /// A pending reminder, or an item that was read. A reminder that ended is not shown.
+    pub fn on_page(&self) -> bool {
+        self.due_at.is_some() || self.description.is_some()
+    }
 }
 
 /// A user text and the reply to it share one turn: the id of the text.
@@ -206,6 +230,13 @@ impl UnansweredMessage {
 }
 
 impl SettingChange {
+    pub fn key(&self) -> &str {
+        match self {
+            SettingChange::TimeZone(_) => "time_zone",
+            SettingChange::Set { key, .. } | SettingChange::Remove { key } => key,
+        }
+    }
+
     /// An empty value removes the key.
     pub fn parse(key: &str, value: &str) -> std::result::Result<Self, String> {
         let key = key.trim().to_lowercase();
@@ -333,8 +364,10 @@ impl Db {
     }
 
     /// Sets when saved item `id` fires and how it repeats. A `None` schedule ends the reminder.
-    pub fn set_reminder(&self, id: i64, schedule: Option<&Schedule>) -> Result<()> {
-        let update_query = "UPDATE saved SET due_at = ?, repeat = ?, until_at = ? WHERE id = ?";
+    pub fn set_reminder(&self, id: i64, schedule: Option<&Schedule>) -> Result<Saved> {
+        let update_query = format!(
+            "UPDATE saved SET due_at = ?, repeat = ?, until_at = ? WHERE id = ? RETURNING {SAVED}"
+        );
         let (due_at, repeat, until_at) = schedule.map_or((None, None, None), |schedule| {
             (
                 Some(schedule.due_at),
@@ -342,16 +375,17 @@ impl Db {
                 schedule.until_at,
             )
         });
-        self.sql.exec(
-            update_query,
-            Some(vec![
-                due_at.into(),
-                repeat.into(),
-                until_at.into(),
-                id.into(),
-            ]),
-        )?;
-        Ok(())
+        self.sql
+            .exec(
+                &update_query,
+                Some(vec![
+                    due_at.into(),
+                    repeat.into(),
+                    until_at.into(),
+                    id.into(),
+                ]),
+            )?
+            .one()
     }
 
     pub fn settings(&self) -> Result<Vec<Setting>> {
@@ -371,20 +405,19 @@ impl Db {
 
     /// A change said before the stored one changes nothing. The same value keeps its first date.
     pub fn change_setting(&self, change: &SettingChange, said_at: i64) -> Result<()> {
-        let (key, value) = match change {
+        let value = match change {
             SettingChange::TimeZone(zone) => {
-                let name = zone.iana_name().ok_or("the time zone has no IANA name")?;
-                ("time_zone", Some(name))
+                Some(zone.iana_name().ok_or("the time zone has no IANA name")?)
             }
-            SettingChange::Set { key, value } => (key.as_str(), Some(value.as_str())),
-            SettingChange::Remove { key } => (key.as_str(), None),
+            SettingChange::Set { value, .. } => Some(value.as_str()),
+            SettingChange::Remove { .. } => None,
         };
         let upsert_query = "INSERT INTO settings (key, value, said_at) VALUES (?, ?, ?) \
             ON CONFLICT (key) DO UPDATE SET value = excluded.value, said_at = excluded.said_at \
             WHERE excluded.said_at >= settings.said_at AND excluded.value IS NOT settings.value";
         self.sql.exec(
             upsert_query,
-            Some(vec![key.into(), value.into(), said_at.into()]),
+            Some(vec![change.key().into(), value.into(), said_at.into()]),
         )?;
         Ok(())
     }
@@ -601,20 +634,13 @@ impl Db {
         self.sql.exec(select_query, None)?.to_array()
     }
 
-    /// Adds the user's words to the item saved with `content`, unless a retry already
-    /// added them. Returns `None` if nothing was saved with `content`.
-    pub fn add_context(&self, content: &str, note: Option<&str>) -> Result<Option<Saved>> {
-        let update_query = format!("UPDATE saved SET context = \
-            CASE WHEN ?1 IS NULL OR instr(char(10) || context || char(10), char(10) || ?1 || char(10)) > 0 \
-            THEN context \
-            ELSE COALESCE(context || char(10), '') || ?1 END \
-            WHERE content = ?2 RETURNING {SAVED}");
-        let values = vec![note.into(), content.into()];
-        Ok(self
+    pub fn saved(&self, content: &str) -> Result<Option<Saved>> {
+        let select_query = format!("SELECT {SAVED} FROM saved WHERE content = ?");
+        let mut rows: Vec<Saved> = self
             .sql
-            .exec(&update_query, Some(values))?
-            .to_array()?
-            .pop())
+            .exec(&select_query, Some(vec![content.into()]))?
+            .to_array()?;
+        Ok(rows.pop())
     }
 
     /// Whether a saved link or file has the URL `url`. A note or a reminder is the model's words,
@@ -629,38 +655,83 @@ impl Db {
         Ok(!rows.is_empty())
     }
 
-    /// Stores the search text of saved item `id`, as its description, and its embedding.
-    pub fn set_read(&self, id: i64, text: &str, vector: Vec<u8>) -> Result<()> {
-        let update_query = "UPDATE saved SET description = ?, vector = ? WHERE id = ?";
-        let values = vec![text.into(), SqlStorageValue::Blob(vector), id.into()];
-        self.sql.exec(update_query, Some(values))?;
-        Ok(())
-    }
-
-    /// Saves `item` and returns its row id. Saving the same item again, from any message, keeps
-    /// the first row.
-    pub fn insert_saved(&self, message_id: i64, item: &dyn Media) -> Result<i64> {
+    /// Saves `item` with the user's words and what reading it found, and returns its row. Saving
+    /// the same item again, from any message, keeps the first row and updates it. A reminder has no
+    /// reading.
+    ///
+    /// ```text
+    /// +----+-------+------------------------+--------------+---------+------------------+-------------+
+    /// | id | media | content                | title        | context | description      | image_ratio |
+    /// +----+-------+------------------------+--------------+---------+------------------+-------------+
+    /// | 8  | link  | https://zillow.com/123 | Sunset Lofts | for mom | "Sunset Lofts…"  | 1.91        |
+    /// +----+-------+------------------------+--------------+---------+------------------+-------------+
+    /// | 9  | note  | call mom sunday        | NULL         | NULL    | call mom sunday  | NULL        |
+    /// +----+-------+------------------------+--------------+---------+------------------+-------------+
+    /// ```
+    pub fn insert_saved(
+        &self,
+        message_id: i64,
+        item: &dyn Media,
+        context: Option<&str>,
+        read: Option<(Read, Vec<u8>)>,
+    ) -> Result<Saved> {
         let data = serde_json::to_string(&item.data())?;
         let insert_query = format!(
-            "INSERT INTO saved (message_id, media, content, title, description, data) \
-            VALUES (?, ?, ?, ?, ?, ?) \
-            ON CONFLICT (content) DO UPDATE SET message_id = excluded.message_id RETURNING {SAVED}"
+            "INSERT INTO saved (message_id, media, content, title, context, description, vector, \
+            image, image_ratio, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+            ON CONFLICT (content) DO UPDATE SET message_id = excluded.message_id, \
+            title = COALESCE(excluded.title, title), \
+            context = COALESCE(excluded.context, context), \
+            description = COALESCE(excluded.description, description), \
+            vector = COALESCE(excluded.vector, vector), \
+            image = COALESCE(excluded.image, image), \
+            image_ratio = COALESCE(excluded.image_ratio, image_ratio) \
+            RETURNING {SAVED}"
         );
-        let row: Saved = self
-            .sql
+        let (title, description, vector, image) = match read {
+            Some((read, vector)) => (read.title, Some(read.text), Some(vector), read.image),
+            None => (None, None, None, None),
+        };
+        let (image, image_ratio) = image.unzip();
+        self.sql
             .exec(
                 &insert_query,
                 Some(vec![
                     message_id.into(),
                     item.get_type().into(),
                     item.content().into(),
-                    item.title().into(),
-                    item.description().into(),
+                    title.into(),
+                    context.into(),
+                    description.into(),
+                    vector.into(),
+                    image.into(),
+                    image_ratio.into(),
                     data.into(),
                 ]),
             )?
-            .one()?;
-        Ok(row.id)
+            .one()
+    }
+
+    /// Returns the newest items the page shows, newest first, each with the start of its
+    /// description. The whole list goes to the page in one WebSocket message.
+    pub fn page_items(&self) -> Result<Vec<Saved>> {
+        let select_query = format!(
+            "SELECT id, media, content, title, context, \
+            substr(description, 1, {PAGE_DESCRIPTION_CHARS}) AS description, created_at, due_at, \
+            image_ratio, NULL AS vector FROM saved \
+            WHERE due_at IS NOT NULL OR description IS NOT NULL \
+            ORDER BY created_at DESC, id DESC LIMIT {PAGE_SIZE}"
+        );
+        self.sql.exec(&select_query, None)?.to_array()
+    }
+
+    pub fn image(&self, id: i64) -> Result<Option<Vec<u8>>> {
+        let select_query = "SELECT image FROM saved WHERE id = ?";
+        let mut rows: Vec<Image> = self
+            .sql
+            .exec(select_query, Some(vec![id.into()]))?
+            .to_array()?;
+        Ok(rows.pop().and_then(|row| row.image))
     }
 
     /// Returns the items with search text saved at or after `after` and before `before`,
