@@ -33,7 +33,7 @@ const REMINDER_EVENT_PREFIX: &str = "reminder:";
 const REMINDER_DUE: &str = "Reminder due: ";
 
 /// Seconds Satchel waits after a text for more texts. Texts sent together then get one reply.
-const DEBOUNCE: i64 = 2;
+const DEBOUNCE: i64 = 1;
 /// The most model calls in one reply. It stops a model that keeps calling tools.
 const MAX_STEPS: usize = 6;
 
