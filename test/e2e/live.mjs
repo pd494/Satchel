@@ -105,7 +105,8 @@ const ramble = (n) => {
 // `visibility`: "public" or "private", what the user's page is to a browser that is not signed in.
 // `live`: "owner" or "visitor", a page socket opened before the message, signed in or not. owner: the
 // socket gets the `saved` link with its title and preview image, and the image loads only when
-// signed in. visitor: the socket closes, and a new one is refused.
+// signed in. visitor: the socket closes, and a new one is refused. `title`: words the title must
+// contain.
 // `judge`: a rule the reply must meet, for what words alone cannot check. The model grades the reply
 // against it and may answer "unknown", which passes.
 // `duplicate`: Linq delivers the message again, with the same event id, after Satchel replied.
@@ -163,10 +164,11 @@ const SCENARIOS = [
     cases: [
       ["ask-for-page", "can you send me my page", "page", "{name}", { visibility: "private" }],
       ["link-shows-on-page", "https://www.rust-lang.org/learn", "tapback", "", { saved: "https://www.rust-lang.org/learn", live: "owner" }],
+      ["reel-shows-on-page", "https://www.instagram.com/reel/Dbt3BBgRGOW/", "tapback", "", { saved: "https://www.instagram.com/reel/Dbt3BBgRGOW/", live: "owner", title: "Hip Mobility" }],
       ["make-public", "make my page public", "text-only", "", { visibility: "public", judge: "The reply says anyone with the link can see their page." }],
       ["make-private", "actually make it private again", "text-only", "", { visibility: "private", live: "visitor" }],
     ],
-    saved: ["https://www.rust-lang.org/learn"],
+    saved: ["https://www.rust-lang.org/learn", "https://www.instagram.com/reel/Dbt3BBgRGOW/"],
   },
   {
     name: "links",
@@ -511,7 +513,7 @@ async function checkPage(name, summary) {
 const cookies = new Map();
 
 /** Checks the page socket `socket` that was open during the turn. */
-async function checkLive(socket, who, name, url) {
+async function checkLive(socket, who, name, url, title) {
   if (socket.status !== 101) return `the ${who}'s page socket was refused: ${socket.status}`;
   if (!socket.messages[0]?.items) return "the page socket did not send the saved items first";
   if (who === "visitor") {
@@ -525,6 +527,7 @@ async function checkLive(socket, who, name, url) {
   const row = socket.messages.find((message) => message.item?.content === url)?.item;
   if (!row) return `the page socket did not get ${url}`;
   if (!row.title) return `${url} reached the page with no title`;
+  if (title && !row.title.includes(title)) return `${url} reached the page titled "${row.title}", without "${title}"`;
   if (!row.image_ratio) return `${url} reached the page with no preview image`;
   const image = await page(name, `/api/images/${row.id}`, { cookie: cookies.get(name) });
   if (image.status !== 200 || image.type !== "image/jpeg") return `the preview image returned ${image.status} ${image.type}`;
@@ -867,7 +870,7 @@ async function runScenario(scenario) {
     let reason = check(kind, fill(needle, user), summary) ?? duplicateReason ?? checkAfter(after, greeting, summary);
     if (!reason && kind === "page") reason = await checkPage(fill(needle, user), summary);
     if (!reason && after?.visibility) reason = await checkVisibility(user.name, after.visibility);
-    if (!reason && socket) reason = await checkLive(socket, after.live, user.name, after.saved);
+    if (!reason && socket) reason = await checkLive(socket, after.live, user.name, after.saved, after.title);
     socket?.close();
     if (!reason && after?.judge) reason = await judge(after.judge, message, describe(summary));
     if (reason) fail(name, reason, scenario.chain && broken);
