@@ -132,3 +132,11 @@ export function ChevronIcon({ className }: { className?: string }) {
     </svg>
   )
 }
+
+export function PlayIcon({ width, height }: { width: number; height: number }) {
+  return (
+    <svg width={width} height={height} viewBox="0 0 9 10" aria-hidden="true">
+      <path d="M1 .8v8.4L8.2 5z" fill="#fff" />
+    </svg>
+  )
+}
