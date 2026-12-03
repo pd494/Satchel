@@ -42,8 +42,6 @@ const JSON_LD: &str = "script[type='application/ld+json']";
 /// A Durable Object has 128 MB, and bytes are copied a few times on the way to the model.
 const MAX_BYTES: usize = 10_000_000;
 const TIMEOUT_MS: u32 = 10_000;
-/// A Durable Object's SQLite holds at most 2 MB in one value.
-const MAX_IMAGE_BYTES: usize = 1_000_000;
 
 #[derive(Default)]
 pub struct Read {
@@ -52,8 +50,6 @@ pub struct Read {
     pub title: Option<String>,
     /// A `(mime, bytes)` image or video to embed with the text.
     pub media: Option<(String, Vec<u8>)>,
-    /// A JPEG preview for the page, and its width over its height.
-    pub image: Option<(Vec<u8>, f64)>,
 }
 
 pub struct Reader {
@@ -100,20 +96,8 @@ impl Reader {
         words.push(read.text.trim());
         words.extend(source.split(|c: char| !c.is_alphanumeric()));
         words.retain(|word| !word.is_empty());
-        let image = match &read.media {
-            Some((mime, jpeg)) if mime == "image/jpeg" && jpeg.len() <= MAX_IMAGE_BYTES => {
-                match imagesize::blob_size(jpeg) {
-                    Ok(size) if size.height > 0 => {
-                        Some((jpeg.clone(), size.width as f64 / size.height as f64))
-                    }
-                    _ => None,
-                }
-            }
-            _ => None,
-        };
         Read {
             text: words.join(" "),
-            image,
             ..read
         }
     }
@@ -243,7 +227,6 @@ impl Reader {
             text: Self::decode(&text),
             title: Some(page_title).filter(|title| !title.is_empty()),
             media: image.await.ok(),
-            image: None,
         })
     }
 

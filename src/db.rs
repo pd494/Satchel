@@ -128,6 +128,8 @@ const SAVED: &str = "id, media, content, title, context, description, created_at
     image_ratio, vector";
 
 const PAGE_SIZE: i64 = 200;
+/// A Durable Object's SQLite holds at most 2 MB in one value.
+const MAX_IMAGE_BYTES: usize = 1_000_000;
 const PAGE_DESCRIPTION_CHARS: i64 = 500;
 
 const ROW: &str = "SELECT chat.id, chat.turn, chat.role, chat.content, chat.created_at FROM chat";
@@ -688,11 +690,22 @@ impl Db {
             image_ratio = COALESCE(excluded.image_ratio, image_ratio) \
             RETURNING {SAVED}"
         );
-        let (title, description, vector, image) = match read {
-            Some((read, vector)) => (read.title, Some(read.text), Some(vector), read.image),
+        let (title, description, vector, media) = match read {
+            Some((read, vector)) => (read.title, Some(read.text), Some(vector), read.media),
             None => (None, None, None, None),
         };
-        let (image, image_ratio) = image.unzip();
+        let (image, image_ratio) = match media {
+            Some((mime, jpeg)) if mime == "image/jpeg" && jpeg.len() <= MAX_IMAGE_BYTES => {
+                match imagesize::blob_size(&jpeg) {
+                    Ok(size) if size.height > 0 => {
+                        let ratio = size.width as f64 / size.height as f64;
+                        (Some(jpeg), Some(ratio))
+                    }
+                    _ => (None, None),
+                }
+            }
+            _ => (None, None),
+        };
         self.sql
             .exec(
                 &insert_query,

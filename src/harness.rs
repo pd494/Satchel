@@ -808,7 +808,7 @@ impl Harness {
                 None => String::new(),
             };
 
-            let mut read = self
+            let read = self
                 .reader
                 .read(&link.url, context.clone(), &self.agent)
                 .await;
@@ -817,7 +817,7 @@ impl Harness {
                 .embed(Agent::SAVED_ITEM, &read.text, read.media.as_ref())
                 .await
             {
-                Err(error) if read.media.take().is_some() => {
+                Err(error) if read.media.is_some() => {
                     console_error!("embed {url} with its media failed: {error}");
                     self.agent
                         .embed(Agent::SAVED_ITEM, &read.text, None)
@@ -825,7 +825,7 @@ impl Harness {
                 }
                 vector => vector?,
             };
-            let media = read.media.take().map_or(String::new(), |(mime, _)| {
+            let media = read.media.as_ref().map_or(String::new(), |(mime, _)| {
                 format!(
                     " (plus the {} itself)",
                     mime.split('/').next().unwrap_or_default()
