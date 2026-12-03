@@ -28,7 +28,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { getPlatformProxy } from "wrangler";
-import { describe, eventOf, file, linq, newUser, page, sleep, startWorker, stop, summarize, userDatabases, username, webhook } from "./harness.mjs";
+import { describe, eventOf, file, linq, live, newUser, page, sleep, startWorker, stop, summarize, userDatabases, username, webhook } from "./harness.mjs";
 
 const REPLY_TIMEOUT_MS = 180_000;
 const QUIET_MS = 5_000;
@@ -103,6 +103,10 @@ const ramble = (n) => {
 // after: what holds after the turn. `pending`: the number of pending reminders. `saved`: a saved URL.
 // `context`: words the saved URL's context must contain. `absent`: words the reply must not contain.
 // `visibility`: "public" or "private", what the user's page is to a browser that is not signed in.
+// `live`: "owner" or "visitor", a page socket opened before the message, signed in or not. owner: the
+// socket gets the `saved` link with its title and preview image, and the image loads only when
+// signed in. visitor: the socket closes, and a new one is refused. `title`: words the title must
+// contain.
 // `judge`: a rule the reply must meet, for what words alone cannot check. The model grades the reply
 // against it and may answer "unknown", which passes.
 // `duplicate`: Linq delivers the message again, with the same event id, after Satchel replied.
@@ -159,9 +163,12 @@ const SCENARIOS = [
     chain: true,
     cases: [
       ["ask-for-page", "can you send me my page", "page", "{name}", { visibility: "private" }],
+      ["link-shows-on-page", "https://www.rust-lang.org/learn", "tapback", "", { saved: "https://www.rust-lang.org/learn", live: "owner" }],
+      ["reel-shows-on-page", "https://www.instagram.com/reel/Dbt3BBgRGOW/", "tapback", "", { saved: "https://www.instagram.com/reel/Dbt3BBgRGOW/", live: "owner", title: "Hip Mobility" }],
       ["make-public", "make my page public", "text-only", "", { visibility: "public", judge: "The reply says anyone with the link can see their page." }],
-      ["make-private", "actually make it private again", "text-only", "", { visibility: "private" }],
+      ["make-private", "actually make it private again", "text-only", "", { visibility: "private", live: "visitor" }],
     ],
+    saved: ["https://www.rust-lang.org/learn", "https://www.instagram.com/reel/Dbt3BBgRGOW/"],
   },
   {
     name: "links",
@@ -494,10 +501,38 @@ async function checkPage(name, summary) {
   const token = link.slice(prefix.length);
   const first = await page(name, "/api/sign-in", { method: "POST", body: { token } });
   if (first.status !== 200 || !first.cookie) return `the link did not sign in: ${first.status} ${first.text}`;
+  cookies.set(name, first.cookie);
   const state = JSON.parse((await page(name, "/api/page", { cookie: first.cookie })).text);
   if (!state.signed_in) return "the page does not know the signed-in browser";
   const again = await page(name, "/api/sign-in", { method: "POST", body: { token } });
   if (again.status !== 401) return `the link signed in twice: ${again.status}`;
+  return null;
+}
+
+/** The session cookie of each page that a case signed in to. */
+const cookies = new Map();
+
+/** Checks the page socket `socket` that was open during the turn. */
+async function checkLive(socket, who, name, url, title) {
+  if (socket.status !== 101) return `the ${who}'s page socket was refused: ${socket.status}`;
+  if (!socket.messages[0]?.items) return "the page socket did not send the saved items first";
+  if (who === "visitor") {
+    await sleep(1_000);
+    if (!socket.closed) return "the visitor's page socket stayed open after the page went private";
+    const again = await live(name, null);
+    if (again.status !== 401) return `a visitor opened a new page socket on a private page: ${again.status}`;
+    return null;
+  }
+  socket.close();
+  const row = socket.messages.find((message) => message.item?.content === url)?.item;
+  if (!row) return `the page socket did not get ${url}`;
+  if (!row.title) return `${url} reached the page with no title`;
+  if (title && !row.title.includes(title)) return `${url} reached the page titled "${row.title}", without "${title}"`;
+  if (!row.image_ratio) return `${url} reached the page with no preview image`;
+  const image = await page(name, `/api/images/${row.id}`, { cookie: cookies.get(name) });
+  if (image.status !== 200 || image.type !== "image/jpeg") return `the preview image returned ${image.status} ${image.type}`;
+  const stranger = await page(name, `/api/images/${row.id}`);
+  if (stranger.status !== 401) return `a browser with no cookie got the preview image of a private page: ${stranger.status}`;
   return null;
 }
 
@@ -705,6 +740,8 @@ function expected(kind, needle, after) {
   if (kind === "link") reply = `${needle} sent as a link`;
   if (kind === "page") reply = `a link that signs in to the page of ${needle}`;
   if (after?.visibility) reply += `, and the page is ${after.visibility}`;
+  if (after?.live === "owner") reply += `, and the open page gets ${after.saved} with its title and preview image`;
+  if (after?.live === "visitor") reply += ", and a visitor's open page closes";
   if (after?.absent) reply += `, without "${after.absent}"`;
   if (after?.judge) reply += `. ${after.judge}`;
   return reply;
@@ -808,6 +845,7 @@ async function runScenario(scenario) {
   let broken = false;
   for (const [name, message, kind, needle, after] of scenario.cases) {
     results.set(name, { scenario: scenario.name, verdict: "pass", reason: null, reply: null, message, expected: expected(kind, needle, after) });
+    const socket = after?.live ? await live(user.name, after.live === "owner" ? cookies.get(user.name) : null) : null;
     const start = linq.requests.length;
     const sentIds = [];
     for (const text of message === null ? [] : [message].flat()) sentIds.push(await send(user, name, text));
@@ -832,6 +870,8 @@ async function runScenario(scenario) {
     let reason = check(kind, fill(needle, user), summary) ?? duplicateReason ?? checkAfter(after, greeting, summary);
     if (!reason && kind === "page") reason = await checkPage(fill(needle, user), summary);
     if (!reason && after?.visibility) reason = await checkVisibility(user.name, after.visibility);
+    if (!reason && socket) reason = await checkLive(socket, after.live, user.name, after.saved, after.title);
+    socket?.close();
     if (!reason && after?.judge) reason = await judge(after.judge, message, describe(summary));
     if (reason) fail(name, reason, scenario.chain && broken);
     broken ||= Boolean(reason);

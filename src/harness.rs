@@ -4,7 +4,7 @@ use crate::db::{
 };
 use crate::linq::{LinqClient, Part};
 use crate::media::{Kind, Link, Media};
-use crate::page::PAGE_DOMAIN;
+use crate::page::{Viewers, PAGE_DOMAIN};
 use crate::tools::{Remind, Search, Tapback, ToolCall, ToolResult};
 use crate::user::Usernames;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
@@ -94,16 +94,18 @@ pub struct Harness {
     linq: LinqClient,
     env: Env,
     pub usernames: Usernames,
+    pub viewers: Viewers,
 }
 
 impl Harness {
-    pub fn new(sql: SqlStorage, env: &Env, usernames: Usernames) -> Result<Self> {
+    pub fn new(sql: SqlStorage, env: &Env, usernames: Usernames, viewers: Viewers) -> Result<Self> {
         Ok(Self {
             db: Db::open(sql)?,
             agent: Agent::from_env(env)?,
             linq: LinqClient::from_env(env)?,
             env: env.clone(),
             usernames,
+            viewers,
         })
     }
 
@@ -137,7 +139,8 @@ impl Harness {
 
             self.db.save_user_message(&event_id, &content)?;
             let next = reminder.next_fire(&zone)?;
-            self.db.set_reminder(reminder.id, next.as_ref())?;
+            let row = self.db.set_reminder(reminder.id, next.as_ref())?;
+            self.viewers.send(&row);
         }
 
         Ok(())
@@ -756,8 +759,13 @@ impl Harness {
                     .agent
                     .embed(Agent::SAVED_ITEM, user_context, None)
                     .await?;
-                self.db
-                    .upsert_saved(message_id, &Media::note(user_context), None, Some(vector))?;
+                let row = self.db.upsert_saved(
+                    message_id,
+                    &Media::note(user_context),
+                    None,
+                    Some(vector),
+                )?;
+                self.viewers.send(&row);
                 save_result.push(format!("- note: {user_context}"));
             }
         } else {
@@ -775,8 +783,10 @@ impl Harness {
                     )
                     .await?;
                 save_result.push(format!("- {url}: {}", media.text));
-                self.db
+                let row = self
+                    .db
                     .upsert_saved(message_id, &media, user_context, Some(vector))?;
+                self.viewers.send(&row);
             }
         }
 
@@ -793,8 +803,7 @@ impl Harness {
         let saved_zone = self.time_zone()?;
         let now = Timestamp::now().as_second();
         if let (Some(zone), None) = (&remind.at_zone, &saved_zone) {
-            self.db
-                .change_setting(&SettingChange::TimeZone(zone.clone()), now)?;
+            self.change_setting(&SettingChange::TimeZone(zone.clone()))?;
             // The "Now:" line was in UTC. A date such as "tomorrow" worked out from it is right
             // when the date in the user's zone is the same.
             let utc_date = Timestamp::now().to_zoned_datetime(TimeZone::UTC).date();
@@ -841,7 +850,8 @@ impl Harness {
             None => "ok".to_string(),
         };
 
-        self.db.set_reminder(id, Some(&remind.schedule))?;
+        let row = self.db.set_reminder(id, Some(&remind.schedule))?;
+        self.viewers.send(&row);
         Ok(ToolResult::Done(reply))
     }
 
@@ -858,11 +868,23 @@ impl Harness {
         let Some(reminder) = self.db.reminder(id)? else {
             return Ok(ToolResult::Error(NOT_PENDING.to_string()));
         };
-        self.db.set_reminder(id, None)?;
+        let row = self.db.set_reminder(id, None)?;
+        self.viewers.send(&row);
         Ok(ToolResult::Done(format!(
             "ok, canceled the \"{}\" reminder. Tell the user.",
             reminder.content
         )))
+    }
+
+    /// Changes a setting now. A change to `page` closes every open page, which then asks again
+    /// whether it may show the items.
+    pub fn change_setting(&self, change: &SettingChange) -> Result<()> {
+        self.db
+            .change_setting(change, Timestamp::now().as_second())?;
+        if change.key() == "page" {
+            self.viewers.close_all();
+        }
+        Ok(())
     }
 
     fn settings(&self, key: &str, value: &str) -> Result<ToolResult> {
@@ -870,8 +892,7 @@ impl Harness {
             Ok(change) => change,
             Err(error) => return Ok(ToolResult::Error(error)),
         };
-        self.db
-            .change_setting(&change, Timestamp::now().as_second())?;
+        self.change_setting(&change)?;
         let reply = match &change {
             SettingChange::TimeZone(zone) => format!("ok. {}", Self::now_line(Some(zone))?),
             SettingChange::Set { .. } => "ok".to_string(),
@@ -1048,6 +1069,9 @@ impl Harness {
             .save_compaction(&messages_before_compaction, &new_summary, &facts)?
         {
             console_error!("a reset deleted the chat during compaction");
+        }
+        if facts.iter().any(|fact| fact.key() == "page") {
+            self.viewers.close_all();
         }
         Ok(())
     }

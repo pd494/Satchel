@@ -2,7 +2,7 @@
 // webhooks, and reading what Satchel sent back.
 
 import { execFileSync, spawn } from "node:child_process";
-import { createHmac, randomUUID } from "node:crypto";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
@@ -135,6 +135,61 @@ export function page(name, path, { method = "GET", body, cookie } = {}) {
     });
     req.on("error", reject);
     req.end(body ? JSON.stringify(body) : undefined);
+  });
+}
+
+/** Opens the live socket of the page of `name`, as a browser on that page would. Resolves with the
+ * handshake status, the messages that arrive, and whether the socket closed. */
+export function live(name, cookie) {
+  const headers = {
+    host: `${name}.textsatchel.com`,
+    origin: `https://${name}.textsatchel.com`,
+    connection: "Upgrade",
+    upgrade: "websocket",
+    "sec-websocket-version": "13",
+    "sec-websocket-key": randomBytes(16).toString("base64"),
+  };
+  if (cookie) headers.cookie = cookie;
+  return new Promise((resolve, reject) => {
+    const req = request({ host: "127.0.0.1", port: WORKER_PORT, path: "/api/live", headers });
+    req.on("response", (res) => {
+      res.resume();
+      resolve({ status: res.statusCode, messages: [], closed: true, close() {} });
+    });
+    req.on("upgrade", (res, socket, head) => {
+      const opened = { status: res.statusCode, messages: [], closed: false, close: () => socket.destroy() };
+      let buffer = Buffer.alloc(0);
+      // The server sends whole, unmasked frames: a text frame for each message, then a close frame.
+      // The first frames can arrive with the 101 response, in `head`.
+      const read = (chunk) => {
+        buffer = Buffer.concat([buffer, chunk]);
+        while (buffer.length >= 2) {
+          const opcode = buffer[0] & 0x0f;
+          let length = buffer[1] & 0x7f;
+          let start = 2;
+          if (length === 126) {
+            if (buffer.length < 4) return;
+            length = buffer.readUInt16BE(2);
+            start = 4;
+          } else if (length === 127) {
+            if (buffer.length < 10) return;
+            length = Number(buffer.readBigUInt64BE(2));
+            start = 10;
+          }
+          if (buffer.length < start + length) return;
+          const payload = buffer.subarray(start, start + length);
+          buffer = buffer.subarray(start + length);
+          if (opcode === 1) opened.messages.push(JSON.parse(payload.toString()));
+          if (opcode === 8) opened.closed = true;
+        }
+      };
+      read(head);
+      socket.on("data", read);
+      socket.on("close", () => (opened.closed = true));
+      resolve(opened);
+    });
+    req.on("error", reject);
+    req.end();
   });
 }
 

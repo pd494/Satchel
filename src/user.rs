@@ -1,11 +1,11 @@
 use crate::db::{Db, SettingChange, Token};
 use crate::harness::Harness;
-use jiff::Timestamp;
+use crate::page::Viewers;
 use serde::Deserialize;
 use serde_json::json;
 use worker::{
     durable_object, D1Database, DurableObject, Env, Error, Headers, Method, Request, RequestInit,
-    Response, Result, State,
+    Response, Result, State, Storage, WebSocket, WebSocketIncomingMessage,
 };
 
 const EVENT_ID_HEADER: &str = "x-event-id";
@@ -19,7 +19,7 @@ pub const RESERVED_SUBDOMAINS: [&str; 9] = [
 
 #[durable_object]
 pub struct User {
-    state: State,
+    storage: Storage,
     harness: Harness,
 }
 
@@ -136,13 +136,14 @@ impl User {
 
         if text.trim().eq_ignore_ascii_case("reset") {
             self.harness.usernames.release().await?;
-            self.state.storage().delete_all().await?;
-            Db::open(self.state.storage().sql())?;
+            self.storage.delete_all().await?;
+            Db::open(self.storage.sql())?;
+            self.harness.viewers.close_all();
         }
 
         let wait = self.harness.receive(&event_id, &text)?;
-        self.state.storage().put(SPACE_ID_KEY, &space_id).await?;
-        self.state.storage().set_alarm(wait).await?;
+        self.storage.put(SPACE_ID_KEY, &space_id).await?;
+        self.storage.set_alarm(wait).await?;
         Response::ok("ok")
     }
 
@@ -183,10 +184,38 @@ impl User {
             "private"
         };
         let change = SettingChange::parse("page", value).map_err(Error::RustError)?;
-        self.harness
-            .db
-            .change_setting(&change, Timestamp::now().as_second())?;
+        self.harness.change_setting(&change)?;
         Self::json(json!({ "public": visibility.public }))
+    }
+
+    fn live(&self, req: &Request) -> Result<Response> {
+        if !self.can_view(req)? {
+            return Response::error("This page is private.", 401);
+        }
+        if req.headers().get("upgrade")?.as_deref() != Some("websocket") {
+            return Response::error("expected a WebSocket", 426);
+        }
+        self.harness.viewers.accept(&self.harness.db.page_items()?)
+    }
+
+    fn image(&self, req: &Request, id: &str) -> Result<Response> {
+        if !self.can_view(req)? {
+            return Response::error("This page is private.", 401);
+        }
+        let Ok(id) = id.parse::<i64>() else {
+            return Response::error("not found", 404);
+        };
+        let Some(jpeg) = self.harness.db.image(id)? else {
+            return Response::error("not found", 404);
+        };
+        let mut response = Response::from_bytes(jpeg)?;
+        response.headers_mut().set("content-type", "image/jpeg")?;
+        response.headers_mut().set("cache-control", "no-store")?;
+        Ok(response)
+    }
+
+    fn can_view(&self, req: &Request) -> Result<bool> {
+        Ok(self.harness.db.page_is_public()? || self.signed_in(req)?)
     }
 
     fn signed_in(&self, req: &Request) -> Result<bool> {
@@ -214,14 +243,23 @@ impl DurableObject for User {
             db: env.d1("USERNAMES").expect("USERNAMES binding"),
             user_do_id: state.id().to_string(),
         };
-        let harness = Harness::new(state.storage().sql(), &env, usernames).expect("harness setup");
-        Self { state, harness }
+        let storage = state.storage();
+        let harness = Harness::new(storage.sql(), &env, usernames, Viewers::new(state))
+            .expect("harness setup");
+        Self { storage, harness }
     }
 
     async fn fetch(&self, req: Request) -> Result<Response> {
-        match (req.method(), req.path().as_str()) {
+        let path = req.path();
+        if let Some(id) = path.strip_prefix("/api/images/") {
+            if req.method() == Method::Get {
+                return self.image(&req, id);
+            }
+        }
+        match (req.method(), path.as_str()) {
             (Method::Post, "/") => self.receive_text(req).await,
             (Method::Get, "/api/page") => self.page(&req),
+            (Method::Get, "/api/live") => self.live(&req),
             (Method::Post, "/api/sign-in") => self.sign_in(req).await,
             (Method::Post, "/api/visibility") => self.set_visibility(req).await,
             _ => Response::error("not found", 404),
@@ -230,14 +268,35 @@ impl DurableObject for User {
 
     async fn alarm(&self) -> Result<Response> {
         let space_id: String = self
-            .state
-            .storage()
+            .storage
             .get(SPACE_ID_KEY)
             .await?
             .ok_or_else(|| Error::RustError(format!("missing {SPACE_ID_KEY}")))?;
         if let Some(wait) = self.harness.inbox(&space_id).await? {
-            self.state.storage().set_alarm(wait).await?;
+            self.storage.set_alarm(wait).await?;
         }
         Response::ok("ok")
+    }
+
+    async fn websocket_message(
+        &self,
+        _socket: WebSocket,
+        _message: WebSocketIncomingMessage,
+    ) -> Result<()> {
+        Ok(())
+    }
+
+    async fn websocket_close(
+        &self,
+        _socket: WebSocket,
+        _code: usize,
+        _reason: String,
+        _was_clean: bool,
+    ) -> Result<()> {
+        Ok(())
+    }
+
+    async fn websocket_error(&self, _socket: WebSocket, _error: Error) -> Result<()> {
+        Ok(())
     }
 }
