@@ -3,7 +3,7 @@ use crate::db::{
     Db, Role, Row, Saved, Setting, SettingChange, Summary, Token, Turn, UnansweredMessage,
 };
 use crate::linq::{LinqClient, Part};
-use crate::media::{File, Kind, Link, Note, Reader};
+use crate::media::{File, Kind, Link, Media, Note, Read, Reader};
 use crate::page::PAGE_DOMAIN;
 use crate::tools::{Remind, Search, Tapback, ToolCall, ToolResult};
 use crate::user::Usernames;
@@ -543,15 +543,15 @@ impl Harness {
         let mut text = String::new();
         let mut images = Vec::new();
         for link in links {
-            let (page, media) = self.reader.read(&link.url, None, &self.agent).await;
-            if let Some((mime, bytes)) = media {
+            let read = self.reader.read(&link.url, None, &self.agent).await;
+            if let Some((mime, bytes)) = read.media {
                 if mime.starts_with("image/") {
                     images.push((mime, bytes));
                 }
             }
             text += &format!(
-                "\nNot saved, since the user only asked about it: {}: {page}",
-                link.url
+                "\nNot saved, since the user only asked about it: {}: {}",
+                link.url, read.text
             );
         }
         (text, images)
@@ -744,8 +744,9 @@ impl Harness {
         Ok(())
     }
 
-    /// Adds `note` to each saved URL, then reads and embeds it. Without URLs, saves `note` on its
-    /// own. Returns each item's search text for the model to check.
+    /// Reads and embeds each URL with `note` and the words saved with it before, then saves it.
+    /// Without URLs, saves `note` on its own. Returns each item's search text for the model to
+    /// check.
     async fn save(
         &self,
         message_id: i64,
@@ -785,37 +786,56 @@ impl Harness {
             let Some(link) = Link::find_all(url).pop() else {
                 return Ok(ToolResult::Error(format!("{url} is not a URL")));
             };
-            match File::parse(link.url.as_str()) {
-                Some(file) => self.db.insert_saved(message_id, &file)?,
-                None => self.db.insert_saved(message_id, &link)?,
+            let saved_words = self
+                .db
+                .saved(link.url.as_str())?
+                .and_then(|row| row.context);
+            let context = match (saved_words, note) {
+                (Some(words), Some(note))
+                    if format!("\n{words}\n").contains(&format!("\n{note}\n")) =>
+                {
+                    Some(words)
+                }
+                (Some(words), Some(note)) => Some(format!("{words}\n{note}")),
+                (words, None) => words,
+                (None, Some(note)) => Some(note.to_string()),
             };
-            let Some(row) = self.db.add_context(link.url.as_str(), note)? else {
-                return Ok(ToolResult::Error(format!("{url} is not saved")));
-            };
-            let user_words = match &row.context {
+            let user_words = match &context {
                 Some(words) => format!(" (the user texted \"{words}\")"),
                 None => String::new(),
             };
-            let (text, mut media) = self.reader.read(&link.url, row.context, &self.agent).await;
+
+            let read = self
+                .reader
+                .read(&link.url, context.clone(), &self.agent)
+                .await;
             let vector = match self
                 .agent
-                .embed(Agent::SAVED_ITEM, &text, media.as_ref())
+                .embed(Agent::SAVED_ITEM, &read.text, read.media.as_ref())
                 .await
             {
-                Err(error) if media.take().is_some() => {
+                Err(error) if read.media.is_some() => {
                     console_error!("embed {url} with its media failed: {error}");
-                    self.agent.embed(Agent::SAVED_ITEM, &text, None).await?
+                    self.agent
+                        .embed(Agent::SAVED_ITEM, &read.text, None)
+                        .await?
                 }
                 vector => vector?,
             };
-            self.db.set_read(row.id, &text, vector)?;
-            let media = media.map_or(String::new(), |(mime, _)| {
+            let media = read.media.as_ref().map_or(String::new(), |(mime, _)| {
                 format!(
                     " (plus the {} itself)",
                     mime.split('/').next().unwrap_or_default()
                 )
             });
-            items.push(format!("- {url}{user_words}: {text}{media}"));
+            items.push(format!("- {url}{user_words}: {}{media}", read.text));
+            let file = File::parse(link.url.as_str());
+            let item: &dyn Media = match &file {
+                Some(file) => file,
+                None => &link,
+            };
+            self.db
+                .insert_saved(message_id, item, context.as_deref(), Some((read, vector)))?;
         }
 
         if !older_urls.is_empty() {
@@ -825,9 +845,17 @@ impl Harness {
             ));
         }
         if let Some(note) = note.filter(|_| urls_to_save.is_empty()) {
-            let id = self.db.insert_saved(message_id, &Note(note.to_string()))?;
             let vector = self.agent.embed(Agent::SAVED_ITEM, note, None).await?;
-            self.db.set_read(id, note, vector)?;
+            let read = Read {
+                text: note.to_string(),
+                ..Read::default()
+            };
+            self.db.insert_saved(
+                message_id,
+                &Note(note.to_string()),
+                None,
+                Some((read, vector)),
+            )?;
             items.push(format!("- note: {note}"));
         }
 
@@ -866,9 +894,11 @@ impl Harness {
 
         let id = match remind.id {
             Some(id) => id,
-            None => self
-                .db
-                .insert_saved(message_id, &Note(remind.note.clone()))?,
+            None => {
+                self.db
+                    .insert_saved(message_id, &Note(remind.note.clone()), None, None)?
+                    .id
+            }
         };
         let reply = match self.db.reminder(id)? {
             Some(old) => {

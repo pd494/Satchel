@@ -1,4 +1,4 @@
-use crate::media::Media;
+use crate::media::{Media, Read};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use jiff::{tz::TimeZone, Span, Timestamp, ZonedDateTime};
 use serde::{Deserialize, Serialize};
@@ -49,13 +49,16 @@ CREATE TABLE IF NOT EXISTS saved (
     description TEXT,
     context     TEXT,
     vector      BLOB,
+    image       BLOB,
+    image_ratio REAL,
     data        TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(data)),
     attempts    INTEGER NOT NULL DEFAULT 0,
     created_at  INTEGER NOT NULL DEFAULT (unixepoch()),
     due_at      INTEGER,
     repeat      TEXT,
     until_at    INTEGER,
-    UNIQUE (content)
+    UNIQUE (content),
+    CHECK ((image IS NULL) = (image_ratio IS NULL))
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS saved_due ON saved (due_at) WHERE due_at IS NOT NULL;
@@ -123,6 +126,9 @@ const REMINDERS: &str = "SELECT r.id, r.content, r.due_at, r.repeat, r.until_at,
 
 const SAVED: &str = "id, media, content, context, description, created_at, vector";
 
+/// A Durable Object's SQLite holds at most 2 MB in one value.
+const MAX_IMAGE_BYTES: usize = 1_000_000;
+
 const ROW: &str = "SELECT chat.id, chat.turn, chat.role, chat.content, chat.created_at FROM chat";
 
 #[derive(Deserialize)]
@@ -138,7 +144,7 @@ pub struct Saved {
     pub content: String,
     /// The user's words about the item.
     pub context: Option<String>,
-    /// The search text from `set_read`.
+    /// The search text from reading the item.
     pub description: Option<String>,
     pub created_at: i64,
     /// Little-endian `f32` bytes from `Agent::embed`.
@@ -601,20 +607,13 @@ impl Db {
         self.sql.exec(select_query, None)?.to_array()
     }
 
-    /// Adds the user's words to the item saved with `content`, unless a retry already
-    /// added them. Returns `None` if nothing was saved with `content`.
-    pub fn add_context(&self, content: &str, note: Option<&str>) -> Result<Option<Saved>> {
-        let update_query = format!("UPDATE saved SET context = \
-            CASE WHEN ?1 IS NULL OR instr(char(10) || context || char(10), char(10) || ?1 || char(10)) > 0 \
-            THEN context \
-            ELSE COALESCE(context || char(10), '') || ?1 END \
-            WHERE content = ?2 RETURNING {SAVED}");
-        let values = vec![note.into(), content.into()];
-        Ok(self
+    pub fn saved(&self, content: &str) -> Result<Option<Saved>> {
+        let select_query = format!("SELECT {SAVED} FROM saved WHERE content = ?");
+        let mut rows: Vec<Saved> = self
             .sql
-            .exec(&update_query, Some(values))?
-            .to_array()?
-            .pop())
+            .exec(&select_query, Some(vec![content.into()]))?
+            .to_array()?;
+        Ok(rows.pop())
     }
 
     /// Whether a saved link or file has the URL `url`. A note or a reminder is the model's words,
@@ -629,38 +628,72 @@ impl Db {
         Ok(!rows.is_empty())
     }
 
-    /// Stores the search text of saved item `id`, as its description, and its embedding.
-    pub fn set_read(&self, id: i64, text: &str, vector: Vec<u8>) -> Result<()> {
-        let update_query = "UPDATE saved SET description = ?, vector = ? WHERE id = ?";
-        let values = vec![text.into(), SqlStorageValue::Blob(vector), id.into()];
-        self.sql.exec(update_query, Some(values))?;
-        Ok(())
-    }
-
-    /// Saves `item` and returns its row id. Saving the same item again, from any message, keeps
-    /// the first row.
-    pub fn insert_saved(&self, message_id: i64, item: &dyn Media) -> Result<i64> {
+    /// Saves `item` with the user's words and what reading it found, and returns its row. Saving
+    /// the same item again, from any message, keeps the first row and updates it. A reminder has no
+    /// reading.
+    ///
+    /// ```text
+    /// +----+-------+------------------------+--------------+---------+------------------+-------------+
+    /// | id | media | content                | title        | context | description      | image_ratio |
+    /// +----+-------+------------------------+--------------+---------+------------------+-------------+
+    /// | 8  | link  | https://zillow.com/123 | Sunset Lofts | for mom | "Sunset Lofts…"  | 1.91        |
+    /// +----+-------+------------------------+--------------+---------+------------------+-------------+
+    /// | 9  | note  | call mom sunday        | NULL         | NULL    | call mom sunday  | NULL        |
+    /// +----+-------+------------------------+--------------+---------+------------------+-------------+
+    /// ```
+    pub fn insert_saved(
+        &self,
+        message_id: i64,
+        item: &dyn Media,
+        context: Option<&str>,
+        read: Option<(Read, Vec<u8>)>,
+    ) -> Result<Saved> {
         let data = serde_json::to_string(&item.data())?;
         let insert_query = format!(
-            "INSERT INTO saved (message_id, media, content, title, description, data) \
-            VALUES (?, ?, ?, ?, ?, ?) \
-            ON CONFLICT (content) DO UPDATE SET message_id = excluded.message_id RETURNING {SAVED}"
+            "INSERT INTO saved (message_id, media, content, title, context, description, vector, \
+            image, image_ratio, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+            ON CONFLICT (content) DO UPDATE SET message_id = excluded.message_id, \
+            title = COALESCE(excluded.title, title), \
+            context = COALESCE(excluded.context, context), \
+            description = COALESCE(excluded.description, description), \
+            vector = COALESCE(excluded.vector, vector), \
+            image = COALESCE(excluded.image, image), \
+            image_ratio = COALESCE(excluded.image_ratio, image_ratio) \
+            RETURNING {SAVED}"
         );
-        let row: Saved = self
-            .sql
+        let (title, description, vector, media) = match read {
+            Some((read, vector)) => (read.title, Some(read.text), Some(vector), read.media),
+            None => (None, None, None, None),
+        };
+        let (image, image_ratio) = match media {
+            Some((mime, jpeg)) if mime == "image/jpeg" && jpeg.len() <= MAX_IMAGE_BYTES => {
+                match imagesize::blob_size(&jpeg) {
+                    Ok(size) if size.height > 0 => {
+                        let ratio = size.width as f64 / size.height as f64;
+                        (Some(jpeg), Some(ratio))
+                    }
+                    _ => (None, None),
+                }
+            }
+            _ => (None, None),
+        };
+        self.sql
             .exec(
                 &insert_query,
                 Some(vec![
                     message_id.into(),
                     item.get_type().into(),
                     item.content().into(),
-                    item.title().into(),
-                    item.description().into(),
+                    title.into(),
+                    context.into(),
+                    description.into(),
+                    vector.into(),
+                    image.into(),
+                    image_ratio.into(),
                     data.into(),
                 ]),
             )?
-            .one()?;
-        Ok(row.id)
+            .one()
     }
 
     /// Returns the items with search text saved at or after `after` and before `before`,

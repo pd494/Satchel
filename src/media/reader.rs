@@ -35,13 +35,22 @@ extern "C" {
 
 const USER_AGENT: &str = "Mozilla/5.0 (compatible; SatchelBot/0.1; +https://textsatchel.com)";
 const OEMBED_REGISTRY: &str = "https://oembed.com/providers.json";
+/// The registry's Instagram endpoint needs a Facebook app token. This one does not, and it also
+/// answers for reels.
+const INSTAGRAM_OEMBED: &str = "https://www.instagram.com/api/v1/oembed/";
 const JSON_LD: &str = "script[type='application/ld+json']";
 /// A Durable Object has 128 MB, and bytes are copied a few times on the way to the model.
 const MAX_BYTES: usize = 10_000_000;
 const TIMEOUT_MS: u32 = 10_000;
 
-/// Extracted text and optional `(mime, bytes)` image or video to embed with it.
-pub type Read = (String, Option<(String, Vec<u8>)>);
+#[derive(Default)]
+pub struct Read {
+    pub text: String,
+    /// The item's name on the page: a page's title, a contact's name, or what a voice memo says.
+    pub title: Option<String>,
+    /// A `(mime, bytes)` image or video to embed with the text.
+    pub media: Option<(String, Vec<u8>)>,
+}
 
 pub struct Reader {
     images: Images,
@@ -66,21 +75,31 @@ impl Reader {
     /// Reads `url` and joins the user's words, extracted text, and URL or filename words.
     pub async fn read(&self, url: &Url, context: Option<String>, agent: &Agent) -> Read {
         let is_file = File::parse(url.as_str()).is_some();
-        let read = self.try_read(url, is_file, agent).await;
-        let (text, media) = read.unwrap_or_else(|error| {
-            console_error!("read {url} failed: {error}");
-            Read::default()
-        });
+        let read = match self.try_read(url, is_file, agent).await {
+            Ok(read) => read,
+            Err(error) => {
+                console_error!("read {url} failed: {error}");
+                // A site that blocks Satchel, such as Instagram with a 429, can still answer oEmbed.
+                if is_file {
+                    Read::default()
+                } else {
+                    self.page(url, url, &[]).await.unwrap_or_default()
+                }
+            }
+        };
         let name = url.as_str().rsplit('/').next().unwrap_or_default();
         let raw = if is_file { name } else { url.as_str() };
         let source = decode_uri_component(raw)
             .map(String::from)
             .unwrap_or_else(|_| raw.into());
         let mut words: Vec<&str> = context.as_deref().into_iter().collect();
-        words.push(text.trim());
+        words.push(read.text.trim());
         words.extend(source.split(|c: char| !c.is_alphanumeric()));
         words.retain(|word| !word.is_empty());
-        (words.join(" "), media)
+        Read {
+            text: words.join(" "),
+            ..read
+        }
     }
 
     async fn try_read(&self, url: &Url, is_file: bool, agent: &Agent) -> Result<Read> {
@@ -97,9 +116,27 @@ impl Reader {
             _ => mime_guess::from_path(name).first_or_octet_stream(),
         };
         let essence = mime.essence_str();
-        Ok(match (mime.type_().as_str(), mime.subtype().as_str()) {
+        let (text, media) = match (mime.type_().as_str(), mime.subtype().as_str()) {
             ("text", "html") => return self.page(url, &final_url, &bytes).await,
-            ("text", sub) if sub.contains("vcard") => (Self::vcard(&bytes), None),
+            ("text", sub) if sub.contains("vcard") => {
+                let card = Self::vcard(&bytes);
+                let mut name = None;
+                for line in card.lines() {
+                    let Some((key, value)) = line.split_once(':') else {
+                        continue;
+                    };
+                    let property = key.split(';').next().unwrap_or_default();
+                    if property.eq_ignore_ascii_case("FN") && !value.trim().is_empty() {
+                        name = Some(value.trim().to_string());
+                        break;
+                    }
+                }
+                return Ok(Read {
+                    text: card,
+                    title: name,
+                    ..Read::default()
+                });
+            }
             ("text", _) => (String::from_utf8_lossy(&bytes).into(), None),
             ("image", _) => {
                 // A failed reading keeps the image, which is still embedded and found by meaning.
@@ -128,8 +165,20 @@ impl Reader {
                 }
                 (video_text.join("\n"), Some(video))
             }
-            ("audio", _) => (agent.transcribe(&bytes).await?, None),
+            ("audio", _) => {
+                let speech = agent.transcribe(&bytes).await?;
+                return Ok(Read {
+                    title: Some(speech.clone()),
+                    text: speech,
+                    ..Read::default()
+                });
+            }
             _ => (agent.read_document(name, essence, &bytes).await?, None),
+        };
+        Ok(Read {
+            text,
+            media,
+            ..Read::default()
         })
     }
 
@@ -159,7 +208,8 @@ impl Reader {
         let field = |k: &str| oembed[k].as_str();
         let title = title.into_inner();
         let fallback = title.split('\0').next().unwrap_or_default();
-        let mut text = vec![pick("og:title").or(field("title")).unwrap_or(fallback)];
+        let page_title = Self::decode(pick("og:title").or(field("title")).unwrap_or(fallback));
+        let mut text = vec![page_title.as_str()];
         text.extend(pick("og:description").or(pick("description")));
         text.extend(field("author_name"));
         let html = field("html").unwrap_or_default();
@@ -173,21 +223,32 @@ impl Reader {
             let src = base.join(&Self::decode(src.ok_or("no image")?))?;
             self.jpeg(Self::get(src.as_str()).await?.2).await
         };
-        Ok((Self::decode(&text), image.await.ok()))
+        Ok(Read {
+            text: Self::decode(&text),
+            title: Some(page_title).filter(|title| !title.is_empty()),
+            media: image.await.ok(),
+        })
     }
 
     async fn oembed(&self, url: &Url) -> Result<Value> {
         if self.providers.get().is_none() {
             let raw: Vec<Value> = serde_json::from_slice(&Self::get(OEMBED_REGISTRY).await?.2)?;
-            let endpoints = raw
+            let instagram = (
+                INSTAGRAM_OEMBED.to_string(),
+                vec![
+                    WildMatch::new("https://www.instagram.com/*"),
+                    WildMatch::new("https://instagram.com/*"),
+                ],
+            );
+            let registry = raw
                 .iter()
                 .flat_map(|p| p["endpoints"].as_array().into_iter().flatten())
                 .filter_map(|e| {
                     let api = e["url"].as_str()?.replace("{format}", "json");
                     let schemes = e["schemes"].as_array()?.iter().filter_map(Value::as_str);
                     Some((api, schemes.map(WildMatch::new).collect()))
-                })
-                .collect();
+                });
+            let endpoints = std::iter::once(instagram).chain(registry).collect();
             let _ = self.providers.set(endpoints);
         }
         let mut endpoints = self.providers.get().into_iter().flatten();
