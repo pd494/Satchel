@@ -48,7 +48,7 @@ export function FilterMenu({
 }: {
   items: Item[]
   filters: Filters
-  onFiltersChange: (filters: Filters) => void
+  onFiltersChange: (filters: Filters, motion: "still" | "fade") => void
 }) {
   const today = localDay(new Date())
   const active = hasFilters(filters)
@@ -65,18 +65,21 @@ export function FilterMenu({
     if (!value) return
     const since = value as SinceKey
     const needsRange = since === "custom" && !filters.range.from && !filters.range.to
-    onFiltersChange({ ...filters, since, range: needsRange ? defaultCustomRange() : filters.range })
+    onFiltersChange(
+      { ...filters, since, range: needsRange ? defaultCustomRange() : filters.range },
+      "still",
+    )
   }
 
   function chooseRange(edge: keyof DateRange, value: string) {
-    onFiltersChange({ ...filters, range: { ...filters.range, [edge]: value } })
+    onFiltersChange({ ...filters, range: { ...filters.range, [edge]: value } }, "still")
   }
 
   function toggleKind(kind: Kind) {
     const kinds = filters.kinds.includes(kind)
       ? filters.kinds.filter((picked) => picked !== kind)
       : [...filters.kinds, kind]
-    onFiltersChange({ ...filters, kinds })
+    onFiltersChange({ ...filters, kinds }, "still")
   }
 
   return (
@@ -142,7 +145,7 @@ export function FilterMenu({
             indicator={<CheckIcon />}
             onSelect={(event) => event.preventDefault()}
             onCheckedChange={() => {
-              if (row.kind === "all") onFiltersChange({ ...filters, kinds: [] })
+              if (row.kind === "all") onFiltersChange({ ...filters, kinds: [] }, "still")
               else toggleKind(row.kind)
             }}
           >
@@ -158,7 +161,7 @@ export function FilterMenu({
             className="mt-[7px] flex h-[42px] items-center justify-center border-t-[7px] border-black/5 text-center text-[15px] font-semibold text-blue desk:mt-[5px] desk:h-7 desk:border-t-[.5px] desk:border-black/12 desk:pt-[3px] desk:pl-[31px] desk:justify-start desk:text-[13px]"
             onSelect={(event) => {
               event.preventDefault()
-              onFiltersChange(NO_FILTERS)
+              onFiltersChange(NO_FILTERS, "fade")
             }}
           >
             Clear filters
