@@ -16,10 +16,28 @@ export type Item = {
   title?: string
   text?: string
   domain?: string
-  subtitle?: string
   why?: string
-  tags?: string[]
+  aspectRatio?: number
+  imageUrl?: string
+  when?: string
+  initials?: string
+  url?: string
+  searchText?: string
 }
+
+export type SavedRow = {
+  id: number
+  media: Exclude<Kind, "reminder">
+  content: string
+  title: string | null
+  context: string | null
+  description: string | null
+  created_at: number
+  due_at: number | null
+  image_ratio: number | null
+}
+
+export type LiveMessage = { items: SavedRow[] } | { item: SavedRow } | { removed: number }
 
 export type PageInfo = {
   public: boolean
