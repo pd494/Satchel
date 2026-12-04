@@ -752,32 +752,34 @@ impl Harness {
         user_context: Option<&str>,
     ) -> Result<ToolResult> {
         let mut save_result = Vec::new();
-        for url in urls {
-            let Some(link) = Link::find_all(url).pop() else {
-                return Ok(ToolResult::Error(format!("{url} is not a URL")));
-            };
-            let media = Media::read(&link.url, user_context, &self.env, &self.agent).await;
-            let vector = self
-                .agent
-                .embed(
-                    Agent::SAVED_ITEM,
-                    &media.text,
-                    media.image_or_video.as_ref(),
-                )
-                .await?;
-            save_result.push(format!("- {url}: {}", media.text));
-            self.db
-                .upsert_saved(message_id, &media, user_context, Some(vector))?;
-        }
-
-        if let Some(user_context) = user_context.filter(|_| urls.is_empty()) {
-            let vector = self
-                .agent
-                .embed(Agent::SAVED_ITEM, user_context, None)
-                .await?;
-            self.db
-                .upsert_saved(message_id, &Media::note(user_context), None, Some(vector))?;
-            save_result.push(format!("- note: {user_context}"));
+        if urls.is_empty() {
+            if let Some(user_context) = user_context {
+                let vector = self
+                    .agent
+                    .embed(Agent::SAVED_ITEM, user_context, None)
+                    .await?;
+                self.db
+                    .upsert_saved(message_id, &Media::note(user_context), None, Some(vector))?;
+                save_result.push(format!("- note: {user_context}"));
+            }
+        } else {
+            for url in urls {
+                let Some(link) = Link::find_all(url).pop() else {
+                    return Ok(ToolResult::Error(format!("{url} is not a URL")));
+                };
+                let media = Media::read(&link.url, user_context, &self.env, &self.agent).await;
+                let vector = self
+                    .agent
+                    .embed(
+                        Agent::SAVED_ITEM,
+                        &media.text,
+                        media.image_or_video.as_ref(),
+                    )
+                    .await?;
+                save_result.push(format!("- {url}: {}", media.text));
+                self.db
+                    .upsert_saved(message_id, &media, user_context, Some(vector))?;
+            }
         }
 
         if save_result.is_empty() {
