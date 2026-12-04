@@ -744,6 +744,20 @@ impl Harness {
         Ok(())
     }
 
+    /// The words to save with an item: the saved words, then `new_context` on a new line unless
+    /// the saved words already have it.
+    fn merge_context(existing_context: Option<&str>, new_context: Option<&str>) -> Option<String> {
+        match (existing_context, new_context) {
+            (Some(existing), Some(new))
+                if !format!("\n{existing}\n").contains(&format!("\n{new}\n")) =>
+            {
+                Some(format!("{existing}\n{new}"))
+            }
+            (None, Some(new)) => Some(new.to_owned()),
+            (existing, _) => existing.map(str::to_owned),
+        }
+    }
+
     /// Reads and embeds each URL with `user_context` and the words saved with it before, then
     /// saves it. Without URLs, saves `user_context` as a note. Returns each item's search text for
     /// the model to check.
@@ -786,31 +800,18 @@ impl Harness {
             let Some(link) = Link::find_all(url).pop() else {
                 return Ok(ToolResult::Error(format!("{url} is not a URL")));
             };
-            let mut existing_context = self
+            let existing_context = self
                 .db
                 .saved(link.url.as_str())?
                 .and_then(|row| row.context);
-            match (&mut existing_context, user_context) {
-                (Some(existing), Some(new))
-                    if !format!("\n{existing}\n").contains(&format!("\n{new}\n")) =>
-                {
-                    existing.push_str(&format!("\n{new}"))
-                }
-                (None, Some(new)) => existing_context = Some(new.to_owned()),
-                _ => {}
-            }
-            let user_words = match &existing_context {
+            let merged_context = Self::merge_context(existing_context.as_deref(), user_context);
+            let user_words = match &merged_context {
                 Some(words) => format!(" (the user texted \"{words}\")"),
                 None => String::new(),
             };
 
-            let media = Media::read(
-                &link.url,
-                existing_context.as_deref(),
-                &self.env,
-                &self.agent,
-            )
-            .await;
+            let media =
+                Media::read(&link.url, merged_context.as_deref(), &self.env, &self.agent).await;
             let vector = match self
                 .agent
                 .embed(
@@ -838,12 +839,8 @@ impl Harness {
                     )
                 });
             items.push(format!("- {url}{user_words}: {}{seen_too}", media.text));
-            self.db.upsert_saved(
-                message_id,
-                &media,
-                existing_context.as_deref(),
-                Some(vector),
-            )?;
+            self.db
+                .upsert_saved(message_id, &media, merged_context.as_deref(), Some(vector))?;
         }
 
         if !older_urls.is_empty() {
