@@ -480,7 +480,7 @@ impl Harness {
         if saved {
             let note = Self::burst_words(&texts, &links_to_read);
             result = self
-                .embed_and_save(message.id, burst[0].id, &urls, note.as_deref())
+                .embed_and_save(message.id, &urls, note.as_deref())
                 .await?
                 .into_text();
             self.react(burst, Tapback::Like).await?;
@@ -615,8 +615,7 @@ impl Harness {
                         )));
                     }
                 }
-                self.embed_and_save(message.id, burst[0].id, urls, note.as_deref())
-                    .await
+                self.embed_and_save(message.id, urls, note.as_deref()).await
             }
             ToolCall::React { emoji } => {
                 if !saved && !message.is_reminder() {
@@ -749,39 +748,11 @@ impl Harness {
     async fn embed_and_save(
         &self,
         message_id: i64,
-        burst_start: i64,
         urls: &[String],
         user_context: Option<&str>,
     ) -> Result<ToolResult> {
-        // A note sticks to links from the newest texts or the user text just before them, and to
-        // one older saved link, as in "the rust one is for my side project". Gemma once glued a
-        // note about a wedding onto seven older files. The words of a note that names more than
-        // one older link are saved as a note of their own.
-        let recent_user_texts = self.db.recent_user_texts(burst_start)?;
-        let mut recent_links = Vec::new();
-        for row in &recent_user_texts {
-            for link in Link::find_all(&row.content) {
-                recent_links.push(link.url);
-            }
-        }
-        let mut urls_to_save = Vec::new();
-        let mut older_urls = Vec::new();
-        for url in urls {
-            let Some(link) = Link::find_all(url).pop() else {
-                return Ok(ToolResult::Error(format!("{url} is not a URL")));
-            };
-            if recent_links.contains(&link.url) {
-                urls_to_save.push(url.as_str());
-            } else {
-                older_urls.push(url.as_str());
-            }
-        }
-        if user_context.is_none() || older_urls.len() == 1 {
-            urls_to_save.append(&mut older_urls);
-        }
-
         let mut save_result = Vec::new();
-        for &url in &urls_to_save {
+        for url in urls {
             let Some(link) = Link::find_all(url).pop() else {
                 return Ok(ToolResult::Error(format!("{url} is not a URL")));
             };
@@ -799,13 +770,7 @@ impl Harness {
                 .upsert_saved(message_id, &media, user_context, Some(vector))?;
         }
 
-        if !older_urls.is_empty() {
-            save_result.push(format!(
-                "- not added to {}: those links were not in the newest messages",
-                older_urls.join(", ")
-            ));
-        }
-        if let Some(user_context) = user_context.filter(|_| urls_to_save.is_empty()) {
+        if let Some(user_context) = user_context.filter(|_| urls.is_empty()) {
             let vector = self
                 .agent
                 .embed(Agent::SAVED_ITEM, user_context, None)
