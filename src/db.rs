@@ -1,4 +1,4 @@
-use crate::media::{Media, Read};
+use crate::media::Media;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use jiff::{tz::TimeZone, Span, Timestamp, ZonedDateTime};
 use serde::{Deserialize, Serialize};
@@ -51,7 +51,6 @@ CREATE TABLE IF NOT EXISTS saved (
     vector      BLOB,
     image       BLOB,
     image_ratio REAL,
-    data        TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(data)),
     attempts    INTEGER NOT NULL DEFAULT 0,
     created_at  INTEGER NOT NULL DEFAULT (unixepoch()),
     due_at      INTEGER,
@@ -644,14 +643,13 @@ impl Db {
     pub fn insert_saved(
         &self,
         message_id: i64,
-        item: &dyn Media,
+        item: &Media,
         context: Option<&str>,
-        read: Option<(Read, Vec<u8>)>,
+        vector: Option<Vec<u8>>,
     ) -> Result<Saved> {
-        let data = serde_json::to_string(&item.data())?;
         let insert_query = format!(
             "INSERT INTO saved (message_id, media, content, title, context, description, vector, \
-            image, image_ratio, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+            image, image_ratio) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) \
             ON CONFLICT (content) DO UPDATE SET message_id = excluded.message_id, \
             title = COALESCE(excluded.title, title), \
             context = COALESCE(excluded.context, context), \
@@ -661,16 +659,13 @@ impl Db {
             image_ratio = COALESCE(excluded.image_ratio, image_ratio) \
             RETURNING {SAVED}"
         );
-        let (title, description, vector, media) = match read {
-            Some((read, vector)) => (read.title, Some(read.text), Some(vector), read.media),
-            None => (None, None, None, None),
-        };
-        let (image, image_ratio) = match media {
+        let description = vector.as_ref().map(|_| item.text.as_str());
+        let (image, image_ratio) = match &item.image_or_video {
             Some((mime, jpeg)) if mime == "image/jpeg" && jpeg.len() <= MAX_IMAGE_BYTES => {
-                match imagesize::blob_size(&jpeg) {
+                match imagesize::blob_size(jpeg) {
                     Ok(size) if size.height > 0 => {
                         let ratio = size.width as f64 / size.height as f64;
-                        (Some(jpeg), Some(ratio))
+                        (Some(jpeg.clone()), Some(ratio))
                     }
                     _ => (None, None),
                 }
@@ -683,14 +678,13 @@ impl Db {
                 Some(vec![
                     message_id.into(),
                     item.get_type().into(),
-                    item.content().into(),
-                    title.into(),
+                    item.content.as_str().into(),
+                    item.title.as_deref().into(),
                     context.into(),
                     description.into(),
                     vector.into(),
                     image.into(),
                     image_ratio.into(),
-                    data.into(),
                 ]),
             )?
             .one()

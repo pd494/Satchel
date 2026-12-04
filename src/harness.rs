@@ -3,7 +3,7 @@ use crate::db::{
     Db, Role, Row, Saved, Setting, SettingChange, Summary, Token, Turn, UnansweredMessage,
 };
 use crate::linq::{LinqClient, Part};
-use crate::media::{File, Kind, Link, Media, Note, Read, Reader};
+use crate::media::{Fetcher, Kind, Link, Media};
 use crate::page::PAGE_DOMAIN;
 use crate::tools::{Remind, Search, Tapback, ToolCall, ToolResult};
 use crate::user::Usernames;
@@ -92,7 +92,7 @@ pub struct Harness {
     pub db: Db,
     agent: Agent,
     linq: LinqClient,
-    reader: Reader,
+    fetcher: Fetcher,
     pub usernames: Usernames,
 }
 
@@ -102,7 +102,7 @@ impl Harness {
             db: Db::open(sql)?,
             agent: Agent::from_env(env)?,
             linq: LinqClient::from_env(env)?,
-            reader: Reader::from_env(env)?,
+            fetcher: Fetcher::from_env(env)?,
             usernames,
         })
     }
@@ -543,15 +543,15 @@ impl Harness {
         let mut text = String::new();
         let mut images = Vec::new();
         for link in links {
-            let read = self.reader.read(&link.url, None, &self.agent).await;
-            if let Some((mime, bytes)) = read.media {
+            let media = Media::read(&link.url, None, &self.fetcher, &self.agent).await;
+            if let Some((mime, bytes)) = media.image_or_video {
                 if mime.starts_with("image/") {
                     images.push((mime, bytes));
                 }
             }
             text += &format!(
                 "\nNot saved, since the user only asked about it: {}: {}",
-                link.url, read.text
+                link.url, media.text
             );
         }
         (text, images)
@@ -805,37 +805,37 @@ impl Harness {
                 None => String::new(),
             };
 
-            let read = self
-                .reader
-                .read(&link.url, context.clone(), &self.agent)
-                .await;
+            let media =
+                Media::read(&link.url, context.as_deref(), &self.fetcher, &self.agent).await;
             let vector = match self
                 .agent
-                .embed(Agent::SAVED_ITEM, &read.text, read.media.as_ref())
+                .embed(
+                    Agent::SAVED_ITEM,
+                    &media.text,
+                    media.image_or_video.as_ref(),
+                )
                 .await
             {
-                Err(error) if read.media.is_some() => {
+                Err(error) if media.image_or_video.is_some() => {
                     console_error!("embed {url} with its media failed: {error}");
                     self.agent
-                        .embed(Agent::SAVED_ITEM, &read.text, None)
+                        .embed(Agent::SAVED_ITEM, &media.text, None)
                         .await?
                 }
                 vector => vector?,
             };
-            let media = read.media.as_ref().map_or(String::new(), |(mime, _)| {
-                format!(
-                    " (plus the {} itself)",
-                    mime.split('/').next().unwrap_or_default()
-                )
-            });
-            items.push(format!("- {url}{user_words}: {}{media}", read.text));
-            let file = File::parse(link.url.as_str());
-            let item: &dyn Media = match &file {
-                Some(file) => file,
-                None => &link,
-            };
+            let seen_too = media
+                .image_or_video
+                .as_ref()
+                .map_or(String::new(), |(mime, _)| {
+                    format!(
+                        " (plus the {} itself)",
+                        mime.split('/').next().unwrap_or_default()
+                    )
+                });
+            items.push(format!("- {url}{user_words}: {}{seen_too}", media.text));
             self.db
-                .insert_saved(message_id, item, context.as_deref(), Some((read, vector)))?;
+                .insert_saved(message_id, &media, context.as_deref(), Some(vector))?;
         }
 
         if !older_urls.is_empty() {
@@ -846,16 +846,8 @@ impl Harness {
         }
         if let Some(note) = note.filter(|_| urls_to_save.is_empty()) {
             let vector = self.agent.embed(Agent::SAVED_ITEM, note, None).await?;
-            let read = Read {
-                text: note.to_string(),
-                ..Read::default()
-            };
-            self.db.insert_saved(
-                message_id,
-                &Note(note.to_string()),
-                None,
-                Some((read, vector)),
-            )?;
+            self.db
+                .insert_saved(message_id, &Media::note(note), None, Some(vector))?;
             items.push(format!("- note: {note}"));
         }
 
@@ -896,7 +888,7 @@ impl Harness {
             Some(id) => id,
             None => {
                 self.db
-                    .insert_saved(message_id, &Note(remind.note.clone()), None, None)?
+                    .insert_saved(message_id, &Media::note(&remind.note), None, None)?
                     .id
             }
         };
@@ -1511,14 +1503,12 @@ impl Harness {
         }
 
         for url in urls {
-            let part = match File::parse(&url) {
-                Some(File {
-                    kind: Kind::Voice,
-                    id,
-                    ..
-                }) => Part::Voice(id),
-                Some(file) => Part::Media(file.id),
-                None => Part::Link(url),
+            let media = Media::parse(&url);
+            let linq_id = url.rsplit('/').nth(1).unwrap_or_default().to_owned();
+            let part = match media.kind {
+                Kind::Link | Kind::Note => Part::Link(url),
+                Kind::Voice => Part::Voice(linq_id),
+                _ => Part::Media(linq_id),
             };
             parts.push(part);
         }
