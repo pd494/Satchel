@@ -744,15 +744,15 @@ impl Harness {
         Ok(())
     }
 
-    /// Reads and embeds each URL with `note` and the words saved with it before, then saves it.
-    /// Without URLs, saves `note` on its own. Returns each item's search text for the model to
-    /// check.
+    /// Reads and embeds each URL with `user_context` and the words saved with it before, then
+    /// saves it. Without URLs, saves `user_context` as a note. Returns each item's search text for
+    /// the model to check.
     async fn embed_and_save(
         &self,
         message_id: i64,
         burst_start: i64,
         urls: &[String],
-        note: Option<&str>,
+        user_context: Option<&str>,
     ) -> Result<ToolResult> {
         // A note sticks to links from the newest texts or the user text just before them, and to
         // one older saved link, as in "the rust one is for my side project". Gemma once glued a
@@ -777,7 +777,7 @@ impl Harness {
                 older_urls.push(url.as_str());
             }
         }
-        if note.is_none() || older_urls.len() == 1 {
+        if user_context.is_none() || older_urls.len() == 1 {
             urls_to_save.append(&mut older_urls);
         }
 
@@ -786,24 +786,33 @@ impl Harness {
             let Some(link) = Link::find_all(url).pop() else {
                 return Ok(ToolResult::Error(format!("{url} is not a URL")));
             };
-            let mut context = self
+            let mut existing_context = self
                 .db
                 .saved(link.url.as_str())?
                 .and_then(|row| row.context);
-            if let Some(note) = note {
-                match &mut context {
+            if let Some(user_context) = user_context {
+                match &mut existing_context {
                     Some(existing_context)
-                        if format!("\n{existing_context}\n").contains(&format!("\n{note}\n")) => {}
-                    Some(existing_context) => existing_context.push_str(&format!("\n{note}")),
-                    None => context = Some(note.to_owned()),
+                        if format!("\n{existing_context}\n")
+                            .contains(&format!("\n{user_context}\n")) => {}
+                    Some(existing_context) => {
+                        existing_context.push_str(&format!("\n{user_context}"))
+                    }
+                    None => existing_context = Some(user_context.to_owned()),
                 }
             }
-            let user_words = match &context {
+            let user_words = match &existing_context {
                 Some(words) => format!(" (the user texted \"{words}\")"),
                 None => String::new(),
             };
 
-            let media = Media::read(&link.url, context.as_deref(), &self.env, &self.agent).await;
+            let media = Media::read(
+                &link.url,
+                existing_context.as_deref(),
+                &self.env,
+                &self.agent,
+            )
+            .await;
             let vector = match self
                 .agent
                 .embed(
@@ -831,8 +840,12 @@ impl Harness {
                     )
                 });
             items.push(format!("- {url}{user_words}: {}{seen_too}", media.text));
-            self.db
-                .upsert_saved(message_id, &media, context.as_deref(), Some(vector))?;
+            self.db.upsert_saved(
+                message_id,
+                &media,
+                existing_context.as_deref(),
+                Some(vector),
+            )?;
         }
 
         if !older_urls.is_empty() {
@@ -841,11 +854,14 @@ impl Harness {
                 older_urls.join(", ")
             ));
         }
-        if let Some(note) = note.filter(|_| urls_to_save.is_empty()) {
-            let vector = self.agent.embed(Agent::SAVED_ITEM, note, None).await?;
+        if let Some(user_context) = user_context.filter(|_| urls_to_save.is_empty()) {
+            let vector = self
+                .agent
+                .embed(Agent::SAVED_ITEM, user_context, None)
+                .await?;
             self.db
-                .upsert_saved(message_id, &Media::note(note), None, Some(vector))?;
-            items.push(format!("- note: {note}"));
+                .upsert_saved(message_id, &Media::note(user_context), None, Some(vector))?;
+            items.push(format!("- note: {user_context}"));
         }
 
         if items.is_empty() {
