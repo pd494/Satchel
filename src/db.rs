@@ -624,7 +624,7 @@ impl Db {
         Ok(!rows.is_empty())
     }
 
-    pub fn insert_saved(
+    pub fn add_saved_row(
         &self,
         message_id: i64,
         item: &Media,

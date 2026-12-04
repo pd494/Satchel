@@ -3,6 +3,7 @@ mod read;
 
 pub use link::Link;
 use mime_guess::mime;
+use worker::Url;
 
 pub enum Kind {
     Link,
@@ -37,8 +38,11 @@ impl Media {
     /// A Linq file URL, `https://cdn.linqapp.com/attachments/partners/<partner>/<id>/<filename>`,
     /// is a file of the kind its filename tells. Any other URL is a link.
     pub fn parse(url: &str) -> Self {
-        let filename = url
-            .strip_prefix("https://cdn.linqapp.com/attachments/")
+        let path = Url::parse(url)
+            .map(|url| url.path().to_owned())
+            .unwrap_or_default();
+        let filename = path
+            .strip_prefix("/attachments/partners/")
             .and_then(|path| path.rsplit_once('/'))
             .map(|(_, filename)| filename.to_ascii_lowercase())
             .unwrap_or_default();

@@ -786,20 +786,17 @@ impl Harness {
             let Some(link) = Link::find_all(url).pop() else {
                 return Ok(ToolResult::Error(format!("{url} is not a URL")));
             };
-            let saved_words = self
+            let mut context = self
                 .db
                 .saved(link.url.as_str())?
                 .and_then(|row| row.context);
-            let context = match (saved_words, note) {
-                (Some(words), Some(note))
-                    if format!("\n{words}\n").contains(&format!("\n{note}\n")) =>
-                {
-                    Some(words)
+            if let Some(note) = note {
+                match &mut context {
+                    Some(saved) if format!("\n{saved}\n").contains(&format!("\n{note}\n")) => {}
+                    Some(saved) => saved.push_str(&format!("\n{note}")),
+                    None => context = Some(note.to_owned()),
                 }
-                (Some(words), Some(note)) => Some(format!("{words}\n{note}")),
-                (words, None) => words,
-                (None, Some(note)) => Some(note.to_string()),
-            };
+            }
             let user_words = match &context {
                 Some(words) => format!(" (the user texted \"{words}\")"),
                 None => String::new(),
@@ -834,7 +831,7 @@ impl Harness {
                 });
             items.push(format!("- {url}{user_words}: {}{seen_too}", media.text));
             self.db
-                .insert_saved(message_id, &media, context.as_deref(), Some(vector))?;
+                .add_saved_row(message_id, &media, context.as_deref(), Some(vector))?;
         }
 
         if !older_urls.is_empty() {
@@ -846,7 +843,7 @@ impl Harness {
         if let Some(note) = note.filter(|_| urls_to_save.is_empty()) {
             let vector = self.agent.embed(Agent::SAVED_ITEM, note, None).await?;
             self.db
-                .insert_saved(message_id, &Media::note(note), None, Some(vector))?;
+                .add_saved_row(message_id, &Media::note(note), None, Some(vector))?;
             items.push(format!("- note: {note}"));
         }
 
@@ -887,7 +884,7 @@ impl Harness {
             Some(id) => id,
             None => {
                 self.db
-                    .insert_saved(message_id, &Media::note(&remind.note), None, None)?
+                    .add_saved_row(message_id, &Media::note(&remind.note), None, None)?
                     .id
             }
         };

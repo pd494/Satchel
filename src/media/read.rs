@@ -71,15 +71,7 @@ impl Media {
 
     async fn fetch(&mut self, url: &Url, env: &Env, agent: &Agent) -> Result<()> {
         let is_file = self.is_file();
-        // `LINQ_CDN` overrides the Linq file host. The end-to-end tests point it at a fake Linq.
-        let fetch_url = match (env.var("LINQ_CDN"), is_file) {
-            (Ok(cdn), true) => {
-                url.as_str()
-                    .replacen("https://cdn.linqapp.com", &cdn.to_string(), 1)
-            }
-            _ => url.to_string(),
-        };
-        let (final_url, mime, bytes) = Self::get(&fetch_url).await?;
+        let (final_url, mime, bytes) = Self::get(url.as_str()).await?;
         let final_url = Url::parse(&final_url).unwrap_or_else(|_| url.clone());
         let name = final_url.path().rsplit('/').next().unwrap_or_default();
         // A Linq file's name tells its type.
