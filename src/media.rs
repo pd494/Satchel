@@ -127,7 +127,7 @@ impl Media {
         if let Err(error) = media.fetch(url, env, agent).await {
             console_error!("read {url} failed: {error}");
             if !media.is_file() {
-                media.page(url, url, &[], env).await;
+                let _ = media.page(url, &[], env).await;
             }
         }
         let name = url.as_str().rsplit('/').next().unwrap_or_default();
@@ -144,17 +144,16 @@ impl Media {
     }
 
     async fn fetch(&mut self, url: &Url, env: &Env, agent: &Agent) -> Result<()> {
-        let is_file = self.is_file();
         let (final_url, mime, bytes) = Self::get(url.as_str()).await?;
-        let final_url = Url::parse(&final_url).unwrap_or_else(|_| url.clone());
+        let final_url = Url::parse(&final_url)?;
         let name = final_url.path().rsplit('/').next().unwrap_or_default();
         let mime = match mime.parse::<Mime>() {
-            Ok(mime) if !is_file && mime != APPLICATION_OCTET_STREAM => mime,
+            Ok(mime) if !self.is_file() && mime != APPLICATION_OCTET_STREAM => mime,
             _ => mime_guess::from_path(name).first_or_octet_stream(),
         };
         let essence = mime.essence_str();
         match (mime.type_().as_str(), mime.subtype().as_str()) {
-            ("text", "html") => self.page(url, &final_url, &bytes, env).await,
+            ("text", "html") => self.page(&final_url, &bytes, env).await?,
             ("text", sub) if sub.contains("vcard") => {
                 self.text = Self::vcard(&bytes);
                 for line in self.text.lines() {
@@ -171,24 +170,14 @@ impl Media {
             ("text", _) => self.text = String::from_utf8_lossy(&bytes).into(),
             ("image", _) => {
                 let jpeg = Self::jpeg(env, bytes).await?;
-                match agent.read_media(&jpeg).await {
-                    Ok(seen) => self.text = seen,
-                    Err(error) => console_error!("read the image {url} failed: {error}"),
-                }
+                self.text = agent.read_media(&jpeg).await?;
                 self.image_or_video = Some(jpeg);
             }
             ("video", "mp4" | "quicktime") => {
                 let video = (essence.to_string(), bytes);
-                let mut video_text = Vec::new();
-                match agent.read_media(&video).await {
-                    Ok(seen) => video_text.push(seen),
-                    Err(error) => console_error!("read the video {url} failed: {error}"),
-                }
-                match agent.transcribe(&video.1).await {
-                    Ok(speech) => video_text.push(speech),
-                    Err(error) => console_error!("transcribe {url} failed: {error}"),
-                }
-                self.text = video_text.join("\n");
+                let seen = agent.read_media(&video).await?;
+                let speech = agent.transcribe(&video.1).await?;
+                self.text = format!("{seen}\n{speech}");
                 self.image_or_video = Some(video);
             }
             ("audio", _) => {
@@ -201,7 +190,7 @@ impl Media {
         Ok(())
     }
 
-    async fn page(&mut self, url: &Url, base: &Url, html: &[u8], env: &Env) {
+    async fn page(&mut self, base: &Url, html: &[u8], env: &Env) -> Result<()> {
         let meta = RefCell::new(HashMap::new());
         let (title, json_ld) = (RefCell::default(), RefCell::default());
         let settings = Settings::new()
@@ -217,9 +206,7 @@ impl Media {
             .append_element_content_handler(text!("script[type='application/ld+json']", |c| {
                 Self::collect(&json_ld, c)
             }));
-        if let Err(error) = rewrite_str(&String::from_utf8_lossy(html), settings) {
-            console_error!("parse {url} failed: {error}");
-        }
+        rewrite_str(&String::from_utf8_lossy(html), settings).map_err(|error| error.to_string())?;
 
         let meta = meta.into_inner();
         let pick = |k: &str| meta.get(k).map(String::as_str);
@@ -247,6 +234,7 @@ impl Media {
         }
         .await
         .ok();
+        Ok(())
     }
 
     fn collect(buffer: &RefCell<String>, chunk: &TextChunk) -> HandlerResult {
