@@ -3,24 +3,12 @@ use std::ops::Range;
 use linkify::{LinkFinder, LinkKind};
 use worker::Url;
 
-use super::Media;
-
 const FILE_EXTENSIONS: [&str; 7] = ["md", "py", "rs", "sh", "pl", "zip", "mov"];
 
 pub struct Link {
     pub url: Url,
     pub suspicious: bool,
     span: Range<usize>,
-}
-
-impl Media for Link {
-    fn get_type(&self) -> &'static str {
-        "link"
-    }
-
-    fn content(&self) -> String {
-        self.url.to_string()
-    }
 }
 
 impl Link {
