@@ -9,16 +9,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const WORKER_PORT = 8787;
+const LINQ_PORT = 8788;
 const WEBHOOK_KEY = Buffer.from("satchel-e2e-webhook-key");
 const BUILD_TIMEOUT_MS = 15 * 60_000;
 
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** A Linq CDN file with a new id. The fake Linq serves the bytes of a file with this name in
- * test/e2e/files. Other names get a 404. */
 export function file(name) {
   const id = randomUUID();
-  return { id, url: `https://cdn.linqapp.com/attachments/partners/e2e/${id}/${name}` };
+  return { id, url: `http://127.0.0.1:${LINQ_PORT}/attachments/partners/e2e/${id}/${name}` };
 }
 
 /** Reads a request body as JSON, or null. */
@@ -36,10 +35,6 @@ export function readJson(req) {
   });
 }
 
-/** Starts `server` on a free local port. Returns the port. */
-export function listen(server) {
-  return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(server.address().port)));
-}
 
 /** The fake Linq and its file host. `requests` holds every request except marking the chat read
  * and file downloads. Set `refuseNextSend` to answer the next message send with a 500. */
@@ -88,7 +83,7 @@ process.on("SIGTERM", () => {
 const USERNAMES_TABLE = "CREATE TABLE usernames (username TEXT PRIMARY KEY, user_do_id TEXT UNIQUE NOT NULL, claimed_at INTEGER NOT NULL) STRICT";
 
 export async function startWorker(args) {
-  const linqPort = await listen(linq.server);
+  await new Promise((resolve) => linq.server.listen(LINQ_PORT, "127.0.0.1", resolve));
   execFileSync("npx", ["wrangler", "d1", "execute", "satchel-usernames", "--local", "--persist-to", storage, "--command", USERNAMES_TABLE], {
     stdio: ["ignore", "ignore", "inherit"],
   });
@@ -99,8 +94,7 @@ export async function startWorker(args) {
       "--port", String(WORKER_PORT),
       "--infer-origin-from-routes=false",
       "--persist-to", storage,
-      "--var", `LINQ_API:http://127.0.0.1:${linqPort}`,
-      "--var", `LINQ_CDN:http://127.0.0.1:${linqPort}`,
+      "--var", `LINQ_API:http://127.0.0.1:${LINQ_PORT}`,
       "--var", "LINQ_API_KEY:e2e",
       "--var", `LINQ_WEBHOOK_SECRET:whsec_${WEBHOOK_KEY.toString("base64")}`,
       ...args,
@@ -154,7 +148,7 @@ export function username() {
 
 /** Posts `message` from `user` as a Linq webhook, signed unless `signature` is given. */
 export async function webhook(user, message, { eventId = `e2e-${randomUUID()}`, group = false, signature } = {}) {
-  const part = message.startsWith("https://cdn.linqapp.com/")
+  const part = message.includes("/attachments/partners/")
     ? { type: "media", url: message }
     : { type: "text", value: message };
   const body = JSON.stringify({
