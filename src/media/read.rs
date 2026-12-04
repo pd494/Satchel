@@ -35,9 +35,6 @@ extern "C" {
 
 const USER_AGENT: &str = "Mozilla/5.0 (compatible; SatchelBot/0.1; +https://textsatchel.com)";
 const OEMBED_REGISTRY: &str = "https://oembed.com/providers.json";
-/// The registry's Instagram endpoint needs a Facebook app token. This one does not, and it also
-/// answers for reels.
-const INSTAGRAM_OEMBED: &str = "https://www.instagram.com/api/v1/oembed/";
 const JSON_LD: &str = "script[type='application/ld+json']";
 /// A Durable Object has 128 MB, and bytes are copied a few times on the way to the model.
 const MAX_BYTES: usize = 10_000_000;
@@ -49,7 +46,7 @@ impl Media {
         let mut media = Self::parse(url.as_str());
         if let Err(error) = media.fetch(url, env, agent).await {
             console_error!("read {url} failed: {error}");
-            // A site that blocks Satchel, such as Instagram with a 429, can still answer oEmbed.
+            // A site that blocks Satchel can still answer oEmbed.
             if !media.is_file() {
                 if let Err(error) = media.page(url, url, &[], env).await {
                     console_error!("read {url} from oEmbed failed: {error}");
@@ -226,29 +223,20 @@ impl Media {
 
 impl Media {
     async fn oembed(url: &Url) -> Result<Value> {
-        let instagram = ["https://www.instagram.com/*", "https://instagram.com/*"];
-        let mut api = None;
-        if instagram
+        let registry: Vec<Value> = serde_json::from_slice(&Self::get(OEMBED_REGISTRY).await?.2)?;
+        let endpoints = registry
             .iter()
-            .any(|scheme| WildMatch::new(scheme).matches(url.as_str()))
-        {
-            api = Some(INSTAGRAM_OEMBED.to_string());
-        } else {
-            let registry: Vec<Value> =
-                serde_json::from_slice(&Self::get(OEMBED_REGISTRY).await?.2)?;
-            let endpoints = registry
-                .iter()
-                .flat_map(|provider| provider["endpoints"].as_array().into_iter().flatten());
-            for endpoint in endpoints {
-                let mut schemes = endpoint["schemes"].as_array().into_iter().flatten();
-                if schemes.any(|scheme| {
-                    WildMatch::new(scheme.as_str().unwrap_or_default()).matches(url.as_str())
-                }) {
-                    api = endpoint["url"]
-                        .as_str()
-                        .map(|api| api.replace("{format}", "json"));
-                    break;
-                }
+            .flat_map(|provider| provider["endpoints"].as_array().into_iter().flatten());
+        let mut api = None;
+        for endpoint in endpoints {
+            let mut schemes = endpoint["schemes"].as_array().into_iter().flatten();
+            if schemes.any(|scheme| {
+                WildMatch::new(scheme.as_str().unwrap_or_default()).matches(url.as_str())
+            }) {
+                api = endpoint["url"]
+                    .as_str()
+                    .map(|api| api.replace("{format}", "json"));
+                break;
             }
         }
         let api = api.ok_or("no oEmbed provider")?;
