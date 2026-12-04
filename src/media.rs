@@ -39,7 +39,6 @@ extern "C" {
 const USER_AGENT: &str = "Mozilla/5.0 (compatible; SatchelBot/0.1; +https://textsatchel.com)";
 const OEMBED_REGISTRY: &str = "https://oembed.com/providers.json";
 const INSTAGRAM_OEMBED: &str = "https://www.instagram.com/api/v1/oembed/";
-const JSON_LD: &str = "script[type='application/ld+json']";
 const MAX_BYTES: usize = 10_000_000;
 const TIMEOUT_MS: u32 = 10_000;
 
@@ -122,14 +121,13 @@ impl Media {
             Kind::Document => "file",
         }
     }
+
     pub async fn read(url: &Url, context: Option<&str>, env: &Env, agent: &Agent) -> Self {
         let mut media = Self::parse(url.as_str());
         if let Err(error) = media.fetch(url, env, agent).await {
             console_error!("read {url} failed: {error}");
             if !media.is_file() {
-                if let Err(error) = media.page(url, url, &[], env).await {
-                    console_error!("read {url} from oEmbed failed: {error}");
-                }
+                media.page(url, url, &[], env).await;
             }
         }
         let name = url.as_str().rsplit('/').next().unwrap_or_default();
@@ -156,7 +154,7 @@ impl Media {
         };
         let essence = mime.essence_str();
         match (mime.type_().as_str(), mime.subtype().as_str()) {
-            ("text", "html") => return self.page(url, &final_url, &bytes, env).await,
+            ("text", "html") => self.page(url, &final_url, &bytes, env).await,
             ("text", sub) if sub.contains("vcard") => {
                 self.text = Self::vcard(&bytes);
                 for line in self.text.lines() {
@@ -203,7 +201,7 @@ impl Media {
         Ok(())
     }
 
-    async fn page(&mut self, url: &Url, base: &Url, html: &[u8], env: &Env) -> Result<()> {
+    async fn page(&mut self, url: &Url, base: &Url, html: &[u8], env: &Env) {
         let meta = RefCell::new(HashMap::new());
         let (title, json_ld) = (RefCell::default(), RefCell::default());
         let settings = Settings::new()
@@ -216,7 +214,9 @@ impl Media {
                 Ok(())
             }))
             .append_element_content_handler(text!("title", |c| Self::collect(&title, c)))
-            .append_element_content_handler(text!(JSON_LD, |c| Self::collect(&json_ld, c)));
+            .append_element_content_handler(text!("script[type='application/ld+json']", |c| {
+                Self::collect(&json_ld, c)
+            }));
         if let Err(error) = rewrite_str(&String::from_utf8_lossy(html), settings) {
             console_error!("parse {url} failed: {error}");
         }
@@ -226,9 +226,10 @@ impl Media {
         let oembed = Self::oembed(base).await.unwrap_or_default();
         let field = |k: &str| oembed[k].as_str();
         let title = title.into_inner();
-        let fallback = title.split('\0').next().unwrap_or_default();
-        let page_title = Self::decode(pick("og:title").or(field("title")).unwrap_or(fallback));
-        let mut text = vec![page_title.as_str()];
+        let raw_title = pick("og:title")
+            .or(field("title"))
+            .unwrap_or(title.split('\0').next().unwrap_or_default());
+        let mut text = vec![raw_title];
         text.extend(pick("og:description").or(pick("description")));
         text.extend(field("author_name"));
         let html = field("html").unwrap_or_default();
@@ -237,15 +238,15 @@ impl Media {
         for block in json_ld.into_inner().split('\0') {
             Self::strings(&serde_json::from_str(block).unwrap_or_default(), &mut text);
         }
+        self.text = Self::decode(&text);
+        self.title = Some(Self::decode(raw_title)).filter(|title| !title.is_empty());
         let src = pick("og:image").or(field("thumbnail_url"));
-        let image = async {
+        self.image_or_video = async {
             let src = base.join(&Self::decode(src.ok_or("no image")?))?;
             Self::jpeg(env, Self::get(src.as_str()).await?.2).await
-        };
-        self.text = Self::decode(&text);
-        self.title = Some(page_title).filter(|title| !title.is_empty());
-        self.image_or_video = image.await.ok();
-        Ok(())
+        }
+        .await
+        .ok();
     }
 
     fn collect(buffer: &RefCell<String>, chunk: &TextChunk) -> HandlerResult {
@@ -257,10 +258,19 @@ impl Media {
     fn strings(json: &Value, text: &mut String) {
         match json {
             Value::String(value) if !value.starts_with("http") && !value.starts_with('/') => {
-                text.extend([" ", value]);
+                text.push(' ');
+                text.push_str(value);
             }
-            Value::Array(items) => items.iter().for_each(|item| Self::strings(item, text)),
-            Value::Object(fields) => fields.values().for_each(|value| Self::strings(value, text)),
+            Value::Array(items) => {
+                for item in items {
+                    Self::strings(item, text);
+                }
+            }
+            Value::Object(fields) => {
+                for value in fields.values() {
+                    Self::strings(value, text);
+                }
+            }
             _ => {}
         }
     }
@@ -276,9 +286,10 @@ impl Media {
     }
 
     fn decode(text: &str) -> String {
-        let once = decode_html_entities(text);
-        let decoded = decode_html_entities(&once);
-        decoded.split_whitespace().collect::<Vec<_>>().join(" ")
+        decode_html_entities(&decode_html_entities(text))
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 
     async fn oembed(url: &Url) -> Result<Value> {
