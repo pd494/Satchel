@@ -140,7 +140,6 @@ pub struct Saved {
     pub content: String,
     /// The user's words about the item.
     pub context: Option<String>,
-    /// The search text from reading the item.
     pub description: Option<String>,
     pub created_at: i64,
     /// Little-endian `f32` bytes from `Agent::embed`.

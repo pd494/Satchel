@@ -15,8 +15,6 @@ const BUILD_TIMEOUT_MS = 15 * 60_000;
 
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** A Linq file with a new id, on the fake Linq. It serves the bytes of a file with this name in
- * test/e2e/files. Other names get a 404. */
 export function file(name) {
   const id = randomUUID();
   return { id, url: `http://127.0.0.1:${LINQ_PORT}/attachments/partners/e2e/${id}/${name}` };

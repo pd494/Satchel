@@ -743,8 +743,6 @@ impl Harness {
         Ok(())
     }
 
-    /// Reads and embeds each URL with `user_context`, then saves it. Without URLs, saves
-    /// `user_context` as a note. Returns each item's search text for the model to check.
     async fn embed_and_save(
         &self,
         message_id: i64,

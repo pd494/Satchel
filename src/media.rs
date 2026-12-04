@@ -1,9 +1,12 @@
-use super::Media;
+mod link;
+
+pub use link::Link;
+
 use crate::agent::Agent;
 use html_escape::decode_html_entities;
 use lol_html::html_content::TextChunk;
 use lol_html::{element, rewrite_str, text, HandlerResult, Settings};
-use mime_guess::mime::{Mime, APPLICATION_OCTET_STREAM};
+use mime_guess::mime::{self, Mime, APPLICATION_OCTET_STREAM};
 use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -35,21 +38,94 @@ extern "C" {
 
 const USER_AGENT: &str = "Mozilla/5.0 (compatible; SatchelBot/0.1; +https://textsatchel.com)";
 const OEMBED_REGISTRY: &str = "https://oembed.com/providers.json";
-/// The registry's Instagram endpoint needs a Facebook app token. This one does not, and it also
-/// answers for reels.
 const INSTAGRAM_OEMBED: &str = "https://www.instagram.com/api/v1/oembed/";
 const JSON_LD: &str = "script[type='application/ld+json']";
-/// A Durable Object has 128 MB, and bytes are copied a few times on the way to the model.
 const MAX_BYTES: usize = 10_000_000;
 const TIMEOUT_MS: u32 = 10_000;
 
+pub enum Kind {
+    Link,
+    Note,
+    Image,
+    Video,
+    Voice,
+    Contact,
+    Location,
+    Document,
+}
+
+pub struct Media {
+    pub kind: Kind,
+    pub content: String,
+    pub text: String,
+    pub title: Option<String>,
+    pub image_or_video: Option<(String, Vec<u8>)>,
+}
+
 impl Media {
-    /// Reads `url` and joins the user's words, extracted text, and URL or filename words.
+    pub fn note(text: &str) -> Self {
+        Self {
+            kind: Kind::Note,
+            content: text.to_owned(),
+            text: text.to_owned(),
+            title: None,
+            image_or_video: None,
+        }
+    }
+
+    pub fn parse(url: &str) -> Self {
+        let path = Url::parse(url)
+            .map(|url| url.path().to_owned())
+            .unwrap_or_default();
+        let filename = path
+            .strip_prefix("/attachments/partners/")
+            .and_then(|path| path.rsplit_once('/'))
+            .map(|(_, filename)| filename.to_ascii_lowercase())
+            .unwrap_or_default();
+        let kind = if filename.ends_with(".loc.vcf") {
+            Kind::Location
+        } else {
+            match mime_guess::from_path(&filename).first() {
+                Some(file_type) => match file_type.type_() {
+                    mime::IMAGE => Kind::Image,
+                    mime::VIDEO => Kind::Video,
+                    mime::AUDIO => Kind::Voice,
+                    mime::TEXT if file_type.subtype().as_str().contains("vcard") => Kind::Contact,
+                    mime::APPLICATION | mime::TEXT => Kind::Document,
+                    _ => Kind::Link,
+                },
+                None => Kind::Link,
+            }
+        };
+        Self {
+            kind,
+            content: url.to_owned(),
+            text: String::new(),
+            title: None,
+            image_or_video: None,
+        }
+    }
+
+    pub fn is_file(&self) -> bool {
+        !matches!(self.kind, Kind::Link | Kind::Note)
+    }
+
+    pub fn get_type(&self) -> &'static str {
+        match self.kind {
+            Kind::Link => "link",
+            Kind::Note => "note",
+            Kind::Image => "image",
+            Kind::Video => "video",
+            Kind::Voice => "voice",
+            Kind::Contact => "contact",
+            Kind::Location => "location",
+            Kind::Document => "file",
+        }
+    }
     pub async fn read(url: &Url, context: Option<&str>, env: &Env, agent: &Agent) -> Self {
         let mut media = Self::parse(url.as_str());
         if let Err(error) = media.fetch(url, env, agent).await {
             console_error!("read {url} failed: {error}");
-            // A site that blocks Satchel, such as Instagram with a 429, can still answer oEmbed.
             if !media.is_file() {
                 if let Err(error) = media.page(url, url, &[], env).await {
                     console_error!("read {url} from oEmbed failed: {error}");
@@ -74,7 +150,6 @@ impl Media {
         let (final_url, mime, bytes) = Self::get(url.as_str()).await?;
         let final_url = Url::parse(&final_url).unwrap_or_else(|_| url.clone());
         let name = final_url.path().rsplit('/').next().unwrap_or_default();
-        // A Linq file's name tells its type.
         let mime = match mime.parse::<Mime>() {
             Ok(mime) if !is_file && mime != APPLICATION_OCTET_STREAM => mime,
             _ => mime_guess::from_path(name).first_or_octet_stream(),
@@ -97,7 +172,6 @@ impl Media {
             }
             ("text", _) => self.text = String::from_utf8_lossy(&bytes).into(),
             ("image", _) => {
-                // A failed reading keeps the image, which is still embedded and found by meaning.
                 let jpeg = Self::jpeg(env, bytes).await?;
                 match agent.read_media(&jpeg).await {
                     Ok(seen) => self.text = seen,
@@ -106,8 +180,6 @@ impl Media {
                 self.image_or_video = Some(jpeg);
             }
             ("video", "mp4" | "quicktime") => {
-                // A video's text is what it shows plus what is said. A part that fails, such as a
-                // video with no speech, is left out.
                 let video = (essence.to_string(), bytes);
                 let mut video_text = Vec::new();
                 match agent.read_media(&video).await {
@@ -131,7 +203,6 @@ impl Media {
         Ok(())
     }
 
-    /// Reads a page's meta tags, JSON-LD, oEmbed, and preview image.
     async fn page(&mut self, url: &Url, base: &Url, html: &[u8], env: &Env) -> Result<()> {
         let meta = RefCell::new(HashMap::new());
         let (title, json_ld) = (RefCell::default(), RefCell::default());
@@ -146,7 +217,6 @@ impl Media {
             }))
             .append_element_content_handler(text!("title", |c| Self::collect(&title, c)))
             .append_element_content_handler(text!(JSON_LD, |c| Self::collect(&json_ld, c)));
-        // A page that fails to parse partway still keeps what was read before.
         if let Err(error) = rewrite_str(&String::from_utf8_lossy(html), settings) {
             console_error!("parse {url} failed: {error}");
         }
@@ -178,14 +248,12 @@ impl Media {
         Ok(())
     }
 
-    /// Appends a chunk to `buffer`, ending each text node with `\0`.
     fn collect(buffer: &RefCell<String>, chunk: &TextChunk) -> HandlerResult {
         let end = if chunk.last_in_text_node() { "\0" } else { "" };
         buffer.borrow_mut().extend([chunk.as_str(), end]);
         Ok(())
     }
 
-    /// Appends every non-URL string in a JSON-LD block to `text`.
     fn strings(json: &Value, text: &mut String) {
         match json {
             Value::String(value) if !value.starts_with("http") && !value.starts_with('/') => {
@@ -197,7 +265,6 @@ impl Media {
         }
     }
 
-    /// Unfolds a vCard's continuation lines and drops its `PHOTO`.
     fn vcard(bytes: &[u8]) -> String {
         let text = String::from_utf8_lossy(bytes)
             .replace("\r\n", "\n")
@@ -208,15 +275,12 @@ impl Media {
             .join("\n")
     }
 
-    /// Decodes HTML entities twice. Some sites encode them twice.
     fn decode(text: &str) -> String {
         let once = decode_html_entities(text);
         let decoded = decode_html_entities(&once);
         decoded.split_whitespace().collect::<Vec<_>>().join(" ")
     }
-}
 
-impl Media {
     async fn oembed(url: &Url) -> Result<Value> {
         let instagram = ["https://www.instagram.com/*", "https://instagram.com/*"];
         let mut api = None;
@@ -248,7 +312,6 @@ impl Media {
         Ok(serde_json::from_slice(&Self::get(api.as_str()).await?.2)?)
     }
 
-    /// Converts an image to a JPEG at most 1024px wide, which the embedding model reads.
     async fn jpeg(env: &Env, mut image: Vec<u8>) -> Result<(String, Vec<u8>)> {
         let images: Images = Reflect::get(env, &"IMAGES".into())?.unchecked_into();
         let image = Response::new_with_opt_u8_array(Some(&mut image))?.body();
@@ -261,7 +324,6 @@ impl Media {
         Ok(("image/jpeg".into(), Uint8Array::new(&jpeg).to_vec()))
     }
 
-    /// Fetches `url` as SatchelBot. Returns the final URL, content type, and body.
     async fn get(url: &str) -> Result<(String, String, Vec<u8>)> {
         let headers = Headers::new()?;
         headers.set("User-Agent", USER_AGENT)?;
