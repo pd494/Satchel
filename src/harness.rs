@@ -480,7 +480,7 @@ impl Harness {
         if saved {
             let note = Self::burst_words(&texts, &links_to_read);
             result = self
-                .save(message.id, burst[0].id, &urls, note.as_deref())
+                .embed_and_save(message.id, burst[0].id, &urls, note.as_deref())
                 .await?
                 .into_text();
             self.react(burst, Tapback::Like).await?;
@@ -615,7 +615,7 @@ impl Harness {
                         )));
                     }
                 }
-                self.save(message.id, burst[0].id, urls, note.as_deref())
+                self.embed_and_save(message.id, burst[0].id, urls, note.as_deref())
                     .await
             }
             ToolCall::React { emoji } => {
@@ -747,7 +747,7 @@ impl Harness {
     /// Reads and embeds each URL with `note` and the words saved with it before, then saves it.
     /// Without URLs, saves `note` on its own. Returns each item's search text for the model to
     /// check.
-    async fn save(
+    async fn embed_and_save(
         &self,
         message_id: i64,
         burst_start: i64,
@@ -831,7 +831,7 @@ impl Harness {
                 });
             items.push(format!("- {url}{user_words}: {}{seen_too}", media.text));
             self.db
-                .add_saved_row(message_id, &media, context.as_deref(), Some(vector))?;
+                .upsert_saved(message_id, &media, context.as_deref(), Some(vector))?;
         }
 
         if !older_urls.is_empty() {
@@ -843,7 +843,7 @@ impl Harness {
         if let Some(note) = note.filter(|_| urls_to_save.is_empty()) {
             let vector = self.agent.embed(Agent::SAVED_ITEM, note, None).await?;
             self.db
-                .add_saved_row(message_id, &Media::note(note), None, Some(vector))?;
+                .upsert_saved(message_id, &Media::note(note), None, Some(vector))?;
             items.push(format!("- note: {note}"));
         }
 
@@ -884,7 +884,7 @@ impl Harness {
             Some(id) => id,
             None => {
                 self.db
-                    .add_saved_row(message_id, &Media::note(&remind.note), None, None)?
+                    .upsert_saved(message_id, &Media::note(&remind.note), None, None)?
                     .id
             }
         };
