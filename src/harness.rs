@@ -780,45 +780,27 @@ impl Harness {
             urls_to_save.append(&mut older_urls);
         }
 
-        let mut items = Vec::new();
+        let mut save_result = Vec::new();
         for &url in &urls_to_save {
             let Some(link) = Link::find_all(url).pop() else {
                 return Ok(ToolResult::Error(format!("{url} is not a URL")));
             };
             let media = Media::read(&link.url, user_context, &self.env, &self.agent).await;
-            let vector = match self
+            let vector = self
                 .agent
                 .embed(
                     Agent::SAVED_ITEM,
                     &media.text,
                     media.image_or_video.as_ref(),
                 )
-                .await
-            {
-                Err(error) if media.image_or_video.is_some() => {
-                    console_error!("embed {url} with its media failed: {error}");
-                    self.agent
-                        .embed(Agent::SAVED_ITEM, &media.text, None)
-                        .await?
-                }
-                vector => vector?,
-            };
-            let seen_too = media
-                .image_or_video
-                .as_ref()
-                .map_or(String::new(), |(mime, _)| {
-                    format!(
-                        " (plus the {} itself)",
-                        mime.split('/').next().unwrap_or_default()
-                    )
-                });
-            items.push(format!("- {url}: {}{seen_too}", media.text));
+                .await?;
+            save_result.push(format!("- {url}: {}", media.text));
             self.db
                 .upsert_saved(message_id, &media, user_context, Some(vector))?;
         }
 
         if !older_urls.is_empty() {
-            items.push(format!(
+            save_result.push(format!(
                 "- not added to {}: those links were not in the newest messages",
                 older_urls.join(", ")
             ));
@@ -830,15 +812,15 @@ impl Harness {
                 .await?;
             self.db
                 .upsert_saved(message_id, &Media::note(user_context), None, Some(vector))?;
-            items.push(format!("- note: {user_context}"));
+            save_result.push(format!("- note: {user_context}"));
         }
 
-        if items.is_empty() {
+        if save_result.is_empty() {
             return Ok(ToolResult::Error("nothing to save".to_string()));
         }
         Ok(ToolResult::Done(format!(
             "ok. Search text:\n{}",
-            items.join("\n")
+            save_result.join("\n")
         )))
     }
 
