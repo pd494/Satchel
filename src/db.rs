@@ -603,15 +603,6 @@ impl Db {
         self.sql.exec(select_query, None)?.to_array()
     }
 
-    pub fn saved(&self, content: &str) -> Result<Option<Saved>> {
-        let select_query = format!("SELECT {SAVED} FROM saved WHERE content = ?");
-        let mut rows: Vec<Saved> = self
-            .sql
-            .exec(&select_query, Some(vec![content.into()]))?
-            .to_array()?;
-        Ok(rows.pop())
-    }
-
     /// Whether a saved link or file has the URL `url`. A note or a reminder is the model's words,
     /// so its text never counts.
     pub fn is_saved(&self, url: &str) -> Result<bool> {
