@@ -50,14 +50,12 @@ CREATE TABLE IF NOT EXISTS saved (
     context     TEXT,
     vector      BLOB,
     image       BLOB,
-    image_ratio REAL,
     attempts    INTEGER NOT NULL DEFAULT 0,
     created_at  INTEGER NOT NULL DEFAULT (unixepoch()),
     due_at      INTEGER,
     repeat      TEXT,
     until_at    INTEGER,
-    UNIQUE (content),
-    CHECK ((image IS NULL) = (image_ratio IS NULL))
+    UNIQUE (content)
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS saved_due ON saved (due_at) WHERE due_at IS NOT NULL;
@@ -125,7 +123,6 @@ const REMINDERS: &str = "SELECT r.id, r.content, r.due_at, r.repeat, r.until_at,
 
 const SAVED: &str = "id, media, content, context, description, created_at, vector";
 
-/// A Durable Object's SQLite holds at most 2 MB in one value.
 const MAX_IMAGE_BYTES: usize = 1_000_000;
 
 const ROW: &str = "SELECT chat.id, chat.turn, chat.role, chat.content, chat.created_at FROM chat";
@@ -627,19 +624,6 @@ impl Db {
         Ok(!rows.is_empty())
     }
 
-    /// Saves `item` with the user's words and what reading it found, and returns its row. Saving
-    /// the same item again, from any message, keeps the first row and updates it. A reminder has no
-    /// reading.
-    ///
-    /// ```text
-    /// +----+-------+------------------------+--------------+---------+------------------+-------------+
-    /// | id | media | content                | title        | context | description      | image_ratio |
-    /// +----+-------+------------------------+--------------+---------+------------------+-------------+
-    /// | 8  | link  | https://zillow.com/123 | Sunset Lofts | for mom | "Sunset Lofts…"  | 1.91        |
-    /// +----+-------+------------------------+--------------+---------+------------------+-------------+
-    /// | 9  | note  | call mom sunday        | NULL         | NULL    | call mom sunday  | NULL        |
-    /// +----+-------+------------------------+--------------+---------+------------------+-------------+
-    /// ```
     pub fn insert_saved(
         &self,
         message_id: i64,
@@ -649,28 +633,20 @@ impl Db {
     ) -> Result<Saved> {
         let insert_query = format!(
             "INSERT INTO saved (message_id, media, content, title, context, description, vector, \
-            image, image_ratio) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) \
+            image) VALUES (?, ?, ?, ?, ?, ?, ?, ?) \
             ON CONFLICT (content) DO UPDATE SET message_id = excluded.message_id, \
             title = COALESCE(excluded.title, title), \
             context = COALESCE(excluded.context, context), \
             description = COALESCE(excluded.description, description), \
             vector = COALESCE(excluded.vector, vector), \
-            image = COALESCE(excluded.image, image), \
-            image_ratio = COALESCE(excluded.image_ratio, image_ratio) \
+            image = COALESCE(excluded.image, image) \
             RETURNING {SAVED}"
         );
-        let description = vector.as_ref().map(|_| item.text.as_str());
-        let (image, image_ratio) = match &item.image_or_video {
+        let image = match &item.image_or_video {
             Some((mime, jpeg)) if mime == "image/jpeg" && jpeg.len() <= MAX_IMAGE_BYTES => {
-                match imagesize::blob_size(jpeg) {
-                    Ok(size) if size.height > 0 => {
-                        let ratio = size.width as f64 / size.height as f64;
-                        (Some(jpeg.clone()), Some(ratio))
-                    }
-                    _ => (None, None),
-                }
+                Some(jpeg.clone())
             }
-            _ => (None, None),
+            _ => None,
         };
         self.sql
             .exec(
@@ -681,10 +657,9 @@ impl Db {
                     item.content.as_str().into(),
                     item.title.as_deref().into(),
                     context.into(),
-                    description.into(),
+                    item.text.as_str().into(),
                     vector.into(),
                     image.into(),
-                    image_ratio.into(),
                 ]),
             )?
             .one()

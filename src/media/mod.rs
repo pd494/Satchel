@@ -3,7 +3,6 @@ mod read;
 
 pub use link::Link;
 use mime_guess::mime;
-pub use read::Fetcher;
 
 pub enum Kind {
     Link,

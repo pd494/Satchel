@@ -3,7 +3,7 @@ use crate::db::{
     Db, Role, Row, Saved, Setting, SettingChange, Summary, Token, Turn, UnansweredMessage,
 };
 use crate::linq::{LinqClient, Part};
-use crate::media::{Fetcher, Kind, Link, Media};
+use crate::media::{Kind, Link, Media};
 use crate::page::PAGE_DOMAIN;
 use crate::tools::{Remind, Search, Tapback, ToolCall, ToolResult};
 use crate::user::Usernames;
@@ -92,7 +92,7 @@ pub struct Harness {
     pub db: Db,
     agent: Agent,
     linq: LinqClient,
-    fetcher: Fetcher,
+    env: Env,
     pub usernames: Usernames,
 }
 
@@ -102,7 +102,7 @@ impl Harness {
             db: Db::open(sql)?,
             agent: Agent::from_env(env)?,
             linq: LinqClient::from_env(env)?,
-            fetcher: Fetcher::from_env(env)?,
+            env: env.clone(),
             usernames,
         })
     }
@@ -543,7 +543,7 @@ impl Harness {
         let mut text = String::new();
         let mut images = Vec::new();
         for link in links {
-            let media = Media::read(&link.url, None, &self.fetcher, &self.agent).await;
+            let media = Media::read(&link.url, None, &self.env, &self.agent).await;
             if let Some((mime, bytes)) = media.image_or_video {
                 if mime.starts_with("image/") {
                     images.push((mime, bytes));
@@ -805,8 +805,7 @@ impl Harness {
                 None => String::new(),
             };
 
-            let media =
-                Media::read(&link.url, context.as_deref(), &self.fetcher, &self.agent).await;
+            let media = Media::read(&link.url, context.as_deref(), &self.env, &self.agent).await;
             let vector = match self
                 .agent
                 .embed(
