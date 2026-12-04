@@ -792,8 +792,9 @@ impl Harness {
                 .and_then(|row| row.context);
             if let Some(note) = note {
                 match &mut context {
-                    Some(saved) if format!("\n{saved}\n").contains(&format!("\n{note}\n")) => {}
-                    Some(saved) => saved.push_str(&format!("\n{note}")),
+                    Some(existing_context)
+                        if format!("\n{existing_context}\n").contains(&format!("\n{note}\n")) => {}
+                    Some(existing_context) => existing_context.push_str(&format!("\n{note}")),
                     None => context = Some(note.to_owned()),
                 }
             }
