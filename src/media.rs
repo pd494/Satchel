@@ -53,6 +53,19 @@ pub enum Kind {
     Document,
 }
 
+impl Kind {
+    fn from_mime(mime: &Mime) -> Self {
+        match (mime.type_(), mime.subtype()) {
+            (mime::TEXT, mime::HTML) => Kind::Link,
+            (mime::TEXT, subtype) if subtype.as_str().contains("vcard") => Kind::Contact,
+            (mime::IMAGE, _) => Kind::Image,
+            (mime::VIDEO, _) => Kind::Video,
+            (mime::AUDIO, _) => Kind::Voice,
+            _ => Kind::Document,
+        }
+    }
+}
+
 pub struct Media {
     pub kind: Kind,
     pub content: String,
@@ -85,14 +98,7 @@ impl Media {
             Kind::Location
         } else {
             match mime_guess::from_path(&filename).first() {
-                Some(file_type) => match file_type.type_() {
-                    mime::IMAGE => Kind::Image,
-                    mime::VIDEO => Kind::Video,
-                    mime::AUDIO => Kind::Voice,
-                    mime::TEXT if file_type.subtype().as_str().contains("vcard") => Kind::Contact,
-                    mime::APPLICATION | mime::TEXT => Kind::Document,
-                    _ => Kind::Link,
-                },
+                Some(file_type) => Kind::from_mime(&file_type),
                 None => Kind::Link,
             }
         };
@@ -152,9 +158,9 @@ impl Media {
             _ => mime_guess::from_path(name).first_or_octet_stream(),
         };
         let essence = mime.essence_str();
-        match (mime.type_().as_str(), mime.subtype().as_str()) {
-            ("text", "html") => self.page(&final_url, &bytes, env).await?,
-            ("text", sub) if sub.contains("vcard") => {
+        match Kind::from_mime(&mime) {
+            Kind::Link | Kind::Note => self.page(&final_url, &bytes, env).await?,
+            Kind::Contact | Kind::Location => {
                 self.text = Self::vcard(&bytes);
                 for line in self.text.lines() {
                     let Some((key, value)) = line.split_once(':') else {
@@ -167,25 +173,27 @@ impl Media {
                     }
                 }
             }
-            ("text", _) => self.text = String::from_utf8_lossy(&bytes).into(),
-            ("image", _) => {
+            Kind::Image => {
                 let jpeg = Self::jpeg(env, bytes).await?;
                 self.text = agent.read_media(&jpeg).await?;
                 self.image_or_video = Some(jpeg);
             }
-            ("video", "mp4" | "quicktime") => {
+            Kind::Video => {
                 let video = (essence.to_string(), bytes);
                 let seen = agent.read_media(&video).await?;
                 let speech = agent.transcribe(&video.1).await?;
                 self.text = format!("{seen}\n{speech}");
                 self.image_or_video = Some(video);
             }
-            ("audio", _) => {
+            Kind::Voice => {
                 let speech = agent.transcribe(&bytes).await?;
                 self.title = Some(speech.clone());
                 self.text = speech;
             }
-            _ => self.text = agent.read_document(name, essence, &bytes).await?,
+            Kind::Document if mime.type_() == mime::TEXT => {
+                self.text = String::from_utf8_lossy(&bytes).into()
+            }
+            Kind::Document => self.text = agent.read_document(name, essence, &bytes).await?,
         }
         Ok(())
     }
