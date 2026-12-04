@@ -790,16 +790,14 @@ impl Harness {
                 .db
                 .saved(link.url.as_str())?
                 .and_then(|row| row.context);
-            if let Some(user_context) = user_context {
-                match &mut existing_context {
-                    Some(existing_context)
-                        if format!("\n{existing_context}\n")
-                            .contains(&format!("\n{user_context}\n")) => {}
-                    Some(existing_context) => {
-                        existing_context.push_str(&format!("\n{user_context}"))
-                    }
-                    None => existing_context = Some(user_context.to_owned()),
+            match (&mut existing_context, user_context) {
+                (Some(existing), Some(new))
+                    if !format!("\n{existing}\n").contains(&format!("\n{new}\n")) =>
+                {
+                    existing.push_str(&format!("\n{new}"))
                 }
+                (None, Some(new)) => existing_context = Some(new.to_owned()),
+                _ => {}
             }
             let user_words = match &existing_context {
                 Some(words) => format!(" (the user texted \"{words}\")"),
