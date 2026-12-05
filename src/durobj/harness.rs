@@ -88,14 +88,18 @@ struct Fact {
     value: String,
 }
 
-impl Satchel {
+pub(super) struct Harness<'a> {
+    pub(super) satchel: &'a Satchel,
+}
+
+impl Harness<'_> {
     /// Saves an inbound text so `inbox` replies to it later. Returns when to run `inbox`: after
     /// `DEBOUNCE`, or sooner when a reminder is due first.
     pub(super) fn receive(&self, event_id: &str, text: &str) -> Result<Duration> {
-        self.save_user_message(event_id, text)?;
+        self.satchel.save_user_message(event_id, text)?;
         let debounced = Timestamp::now().as_second() + DEBOUNCE;
         Ok(Self::until(
-            self.next_due()?.unwrap_or(debounced).min(debounced),
+            self.satchel.next_due()?.unwrap_or(debounced).min(debounced),
         ))
     }
 
@@ -106,7 +110,7 @@ impl Satchel {
     fn queue_due_reminders(&self) -> Result<()> {
         let zone = self.time_zone()?.unwrap_or(TimeZone::UTC);
         let now = Timestamp::now().as_second();
-        for reminder in self.due_reminders(now)? {
+        for reminder in self.satchel.due_reminders(now)? {
             let event_id = format!(
                 "{REMINDER_EVENT_PREFIX}{}:{}",
                 reminder.id, reminder.schedule.due_at
@@ -117,9 +121,9 @@ impl Satchel {
                 content.push_str(urls);
             }
 
-            self.save_user_message(&event_id, &content)?;
+            self.satchel.save_user_message(&event_id, &content)?;
             let next = reminder.next_fire(&zone)?;
-            self.set_reminder(reminder.id, next.as_ref())?;
+            self.satchel.set_reminder(reminder.id, next.as_ref())?;
         }
 
         Ok(())
@@ -129,7 +133,7 @@ impl Satchel {
     /// Returns how long until the next reminder or waiting burst, or `None` if none is pending.
     pub(super) async fn inbox(&self, space_id: &str) -> Result<Option<Duration>> {
         // Show the user that Satchel read the chat. A failure here does not stop the replies.
-        if let Err(error) = self.linq.mark_read(space_id).await {
+        if let Err(error) = self.satchel.linq.mark_read(space_id).await {
             console_error!("mark read failed: {error}");
         }
 
@@ -147,12 +151,12 @@ impl Satchel {
         // replaces it. It waits out its debounce, not the next reminder. A text Satchel kept
         // after a failed send is tried again now.
         if burst_due_at.is_none() {
-            let waiting = Self::next_turn(self.unanswered()?);
+            let waiting = Self::next_turn(self.satchel.unanswered()?);
             burst_due_at = waiting.last().map(|message| message.created_at + DEBOUNCE);
         }
 
         // Wake for the next reminder or the waiting burst, whichever comes first.
-        let wake_at = match (self.next_due()?, burst_due_at) {
+        let wake_at = match (self.satchel.next_due()?, burst_due_at) {
             (Some(reminder), Some(burst)) => reminder.min(burst),
             (Some(reminder), None) => reminder,
             (None, Some(burst)) => burst,
@@ -167,7 +171,7 @@ impl Satchel {
     async fn reply_all(&self, space_id: &str) -> Result<Option<i64>> {
         let mut burst_due_at = None;
         loop {
-            let burst = Self::next_turn(self.unanswered()?);
+            let burst = Self::next_turn(self.satchel.unanswered()?);
             let Some(message) = burst.last() else {
                 break;
             };
@@ -182,7 +186,7 @@ impl Satchel {
             // still counts toward `MAX_ATTEMPTS`, and a new text does not restart the count.
             let last_try = burst.iter().any(|sent| sent.attempts >= MAX_ATTEMPTS);
             for sent in &burst {
-                self.record_attempt(&sent.event_id)?;
+                self.satchel.record_attempt(&sent.event_id)?;
             }
 
             // Get the reply: the stored one, `SORRY`, or a new one from the model.
@@ -200,7 +204,7 @@ impl Satchel {
             // An unsent reply is sent again on the next `inbox`.
             let sent = self.send_text(space_id, &message.event_id, &text).await;
             if sent.is_ok() || last_try {
-                self.mark_sent(&message.event_id)?;
+                self.satchel.mark_sent(&message.event_id)?;
             }
             sent?;
         }
@@ -209,7 +213,7 @@ impl Satchel {
 
     /// Typing dots are a nicety. A failure does not stop the reply.
     async fn show_typing(&self, space_id: &str, on: bool) {
-        if let Err(error) = self.linq.typing(space_id, on).await {
+        if let Err(error) = self.satchel.linq.typing(space_id, on).await {
             console_error!("typing failed: {error}");
         }
     }
@@ -234,7 +238,8 @@ impl Satchel {
             return Ok(text.clone());
         }
 
-        let username = Usernames::username(&self.env, &self.user_do_id(), None).await?;
+        let username =
+            Usernames::username(&self.satchel.env, &self.satchel.user_do_id(), None).await?;
         let text = match (last_try, username) {
             (false, Some(username)) => self.run_agent(burst, message, &username).await?,
             (false, None) => self.onboard(burst, message).await?,
@@ -243,9 +248,9 @@ impl Satchel {
         };
 
         for earlier in earlier {
-            self.mark_sent(&earlier.event_id)?;
+            self.satchel.mark_sent(&earlier.event_id)?;
         }
-        self.save_agent_message(&message.event_id, &text)?;
+        self.satchel.save_agent_message(&message.event_id, &text)?;
         Ok(text)
     }
 
@@ -254,7 +259,7 @@ impl Satchel {
         burst: &[UnansweredMessage],
         message: &UnansweredMessage,
     ) -> Result<String> {
-        let chat = self.chat(None, Some(message.turn()))?;
+        let chat = self.satchel.chat(None, Some(message.turn()))?;
         if chat.len() == burst.len() {
             return Ok(INTRO.to_string());
         }
@@ -269,7 +274,7 @@ impl Satchel {
         if last_reply.map(|row| &row.content) != Some(&confirm) {
             return Ok(confirm);
         }
-        if Usernames::username(&self.env, &self.user_do_id(), Some(&name)).await?
+        if Usernames::username(&self.satchel.env, &self.satchel.user_do_id(), Some(&name)).await?
             != Some(name.clone())
         {
             return Ok(format!("{name} is taken. Pick another one."));
@@ -282,7 +287,7 @@ impl Satchel {
     }
 
     fn page_link(&self, username: &str) -> Result<String> {
-        let token = self.new_token(Token::SignIn)?;
+        let token = self.satchel.new_token(Token::SignIn)?;
         Ok(format!("https://{username}.{PAGE_DOMAIN}/?token={token}"))
     }
 
@@ -295,12 +300,12 @@ impl Satchel {
         message: &UnansweredMessage,
         username: &str,
     ) -> Result<String> {
-        let summary = self.summary()?;
+        let summary = self.satchel.summary()?;
         let through = summary.as_ref().map(|summary| summary.through);
-        let chat = self.chat(through, Some(message.turn()))?;
+        let chat = self.satchel.chat(through, Some(message.turn()))?;
         let zone = self.time_zone()?.unwrap_or(TimeZone::UTC);
         let mut context = Self::context(
-            &self.settings()?,
+            &self.satchel.settings()?,
             summary.as_ref(),
             &chat,
             &self.prompt_context()?,
@@ -343,6 +348,7 @@ impl Satchel {
         let mut step = 0;
         let text = loop {
             let (text, calls) = self
+                .satchel
                 .agent
                 .run_model(
                     &mut context,
@@ -448,7 +454,7 @@ impl Satchel {
     ) -> Result<Saves> {
         let texts: Vec<&str> = burst.iter().map(|text| text.content.as_str()).collect();
         let links = Self::burst_links(&texts, message.is_reminder());
-        let burst_links = self.agent.save_or_read(&texts, links).await?;
+        let burst_links = self.satchel.agent.save_or_read(&texts, links).await?;
         let links_to_save = burst_links.to_save;
         let links_to_read = burst_links.to_read;
         let saved = !links_to_save.is_empty();
@@ -527,7 +533,7 @@ impl Satchel {
         let mut text = String::new();
         let mut images = Vec::new();
         for link in links {
-            let media = Media::read(&link.url, None, &self.env, &self.agent).await;
+            let media = Media::read(&link.url, None, &self.satchel.env, &self.satchel.agent).await;
             if let Some((mime, bytes)) = media.image_or_video {
                 if mime.starts_with("image/") {
                     images.push((mime, bytes));
@@ -580,7 +586,7 @@ impl Satchel {
                 // the newest texts, as in "is this legit? <link>" and then "ok save it". Gemma
                 // once saved a file name the user typed as a website.
                 let mut links_before_burst = Vec::new();
-                for row in self.recent_user_texts(burst[0].id)? {
+                for row in self.satchel.recent_user_texts(burst[0].id)? {
                     if row.id < burst[0].id {
                         for link in Link::find_all(&row.content) {
                             links_before_burst.push(link.url);
@@ -591,7 +597,8 @@ impl Satchel {
                     let Some(link) = Link::find_all(url).pop() else {
                         return Ok(ToolResult::Error(format!("{url} is not a URL")));
                     };
-                    if !self.is_saved(link.url.as_str())? && !links_before_burst.contains(&link.url)
+                    if !self.satchel.is_saved(link.url.as_str())?
+                        && !links_before_burst.contains(&link.url)
                     {
                         return Ok(ToolResult::Error(format!(
                             "{url} cannot be saved: it is not saved, and the user did not send it before these messages."
@@ -645,7 +652,7 @@ impl Satchel {
                 format!("remove the setting {key}")
             }
             ToolCall::Settings { key, value } => format!("set {key} to \"{value}\""),
-            ToolCall::Cancel { id } => match self.reminder(*id)? {
+            ToolCall::Cancel { id } => match self.satchel.reminder(*id)? {
                 Some(reminder) => format!("cancel the reminder \"{}\"", reminder.content),
                 None => return Ok(None),
             },
@@ -654,7 +661,13 @@ impl Satchel {
             }
             _ => return Ok(None),
         };
-        if user_texts.is_empty() || !self.agent.user_asks_for(user_texts, &change).await? {
+        if user_texts.is_empty()
+            || !self
+                .satchel
+                .agent
+                .user_asks_for(user_texts, &change)
+                .await?
+        {
             return Ok(Some(NOT_ASKED.to_string()));
         }
         Ok(None)
@@ -678,7 +691,7 @@ impl Satchel {
             return Ok(false);
         };
         let url = link.url.to_string();
-        Ok(user_urls.contains(&url) || self.is_saved(&url)?)
+        Ok(user_urls.contains(&url) || self.satchel.is_saved(&url)?)
     }
 
     async fn finish(
@@ -721,7 +734,7 @@ impl Satchel {
     /// A tapback answers the whole burst. It goes on every text in it.
     async fn react(&self, burst: &[UnansweredMessage], emoji: Tapback) -> Result<()> {
         for text in burst {
-            self.linq.react(&text.event_id, emoji).await?;
+            self.satchel.linq.react(&text.event_id, emoji).await?;
         }
         Ok(())
     }
@@ -736,10 +749,16 @@ impl Satchel {
         if urls.is_empty() {
             if let Some(user_context) = user_context {
                 let vector = self
+                    .satchel
                     .agent
                     .embed(Agent::SAVED_ITEM, user_context, None)
                     .await?;
-                self.upsert_saved(message_id, &Media::note(user_context), None, Some(vector))?;
+                self.satchel.upsert_saved(
+                    message_id,
+                    &Media::note(user_context),
+                    None,
+                    Some(vector),
+                )?;
                 save_result.push(format!("- note: {user_context}"));
             }
         } else {
@@ -747,8 +766,15 @@ impl Satchel {
                 let Some(link) = Link::find_all(url).pop() else {
                     return Ok(ToolResult::Error(format!("{url} is not a URL")));
                 };
-                let media = Media::read(&link.url, user_context, &self.env, &self.agent).await;
+                let media = Media::read(
+                    &link.url,
+                    user_context,
+                    &self.satchel.env,
+                    &self.satchel.agent,
+                )
+                .await;
                 let vector = self
+                    .satchel
                     .agent
                     .embed(
                         Agent::SAVED_ITEM,
@@ -757,7 +783,8 @@ impl Satchel {
                     )
                     .await?;
                 save_result.push(format!("- {url}: {}", media.text));
-                self.upsert_saved(message_id, &media, user_context, Some(vector))?;
+                self.satchel
+                    .upsert_saved(message_id, &media, user_context, Some(vector))?;
             }
         }
 
@@ -774,7 +801,8 @@ impl Satchel {
         let saved_zone = self.time_zone()?;
         let now = Timestamp::now().as_second();
         if let (Some(zone), None) = (&remind.at_zone, &saved_zone) {
-            self.change_setting(&SettingChange::TimeZone(zone.clone()), now)?;
+            self.satchel
+                .change_setting(&SettingChange::TimeZone(zone.clone()), now)?;
             // The "Now:" line was in UTC. A date such as "tomorrow" worked out from it is right
             // when the date in the user's zone is the same.
             let utc_date = Timestamp::now().to_zoned_datetime(TimeZone::UTC).date();
@@ -796,11 +824,12 @@ impl Satchel {
         let id = match remind.id {
             Some(id) => id,
             None => {
-                self.upsert_saved(message_id, &Media::note(&remind.note), None, None)?
+                self.satchel
+                    .upsert_saved(message_id, &Media::note(&remind.note), None, None)?
                     .id
             }
         };
-        let reply = match self.reminder(id)? {
+        let reply = match self.satchel.reminder(id)? {
             Some(old) => {
                 let zone = remind
                     .at_zone
@@ -820,12 +849,12 @@ impl Satchel {
             None => "ok".to_string(),
         };
 
-        self.set_reminder(id, Some(&remind.schedule))?;
+        self.satchel.set_reminder(id, Some(&remind.schedule))?;
         Ok(ToolResult::Done(reply))
     }
 
     fn time_zone(&self) -> Result<Option<TimeZone>> {
-        let Some(name) = self.setting("time_zone")? else {
+        let Some(name) = self.satchel.setting("time_zone")? else {
             return Ok(None);
         };
         Ok(Some(
@@ -834,10 +863,10 @@ impl Satchel {
     }
 
     fn cancel(&self, id: i64) -> Result<ToolResult> {
-        let Some(reminder) = self.reminder(id)? else {
+        let Some(reminder) = self.satchel.reminder(id)? else {
             return Ok(ToolResult::Error(NOT_PENDING.to_string()));
         };
-        self.set_reminder(id, None)?;
+        self.satchel.set_reminder(id, None)?;
         Ok(ToolResult::Done(format!(
             "ok, canceled the \"{}\" reminder. Tell the user.",
             reminder.content
@@ -849,7 +878,8 @@ impl Satchel {
             Ok(change) => change,
             Err(error) => return Ok(ToolResult::Error(error)),
         };
-        self.change_setting(&change, Timestamp::now().as_second())?;
+        self.satchel
+            .change_setting(&change, Timestamp::now().as_second())?;
         let reply = match &change {
             SettingChange::TimeZone(zone) => format!("ok. {}", Self::now_line(Some(zone))?),
             SettingChange::Set { .. } => "ok".to_string(),
@@ -931,9 +961,10 @@ impl Satchel {
     /// When the summary and the chat after it pass `COMPACT_AT_TOKENS`, moves the oldest turns
     /// into the summary. The newest `KEEP_RECENT` messages stay. Otherwise it does nothing.
     async fn compact(&self) -> Result<()> {
-        let summary = self.summary()?;
-        let chat_after_summary =
-            self.chat(summary.as_ref().map(|summary| summary.through), None)?;
+        let summary = self.satchel.summary()?;
+        let chat_after_summary = self
+            .satchel
+            .chat(summary.as_ref().map(|summary| summary.through), None)?;
 
         // Size: about 4 characters a token.
         let mut chars = summary
@@ -970,7 +1001,7 @@ impl Satchel {
             summary
                 .as_ref()
                 .map_or("(none)", |summary| summary.text.as_str()),
-            Self::settings_text(&self.settings()?, &zone)?,
+            Self::settings_text(&self.satchel.settings()?, &zone)?,
             transcript.join("\n")
         );
         let mut context = vec![
@@ -994,6 +1025,7 @@ impl Satchel {
             },
         });
         let (text, _) = self
+            .satchel
             .agent
             .run_model(
                 &mut context,
@@ -1020,7 +1052,10 @@ impl Satchel {
                 Err(error) => console_error!("compaction fact {}: {error}", fact.key),
             }
         }
-        if !self.save_compaction(&messages_before_compaction, &new_summary, &facts)? {
+        if !self
+            .satchel
+            .save_compaction(&messages_before_compaction, &new_summary, &facts)?
+        {
             console_error!("a reset deleted the chat during compaction");
         }
         Ok(())
@@ -1067,7 +1102,10 @@ impl Satchel {
     ) -> Result<Vec<String>> {
         let Some(query) = query else {
             let mut lines = Vec::new();
-            for row in self.chat_matches(None, after, before, before_turn, CHAT_HITS)? {
+            for row in self
+                .satchel
+                .chat_matches(None, after, before, before_turn, CHAT_HITS)?
+            {
                 lines.push(Self::transcript_line(&row, zone, Some(SNIPPET))?);
             }
             return Ok(lines);
@@ -1077,7 +1115,10 @@ impl Satchel {
         // nothing.
         let mut candidates = Vec::new();
         let mut seen = HashSet::new();
-        for row in self.chat_matches(Some(query), after, before, before_turn, CHAT_MATCHES)? {
+        for row in
+            self.satchel
+                .chat_matches(Some(query), after, before, before_turn, CHAT_MATCHES)?
+        {
             let one_line = row.content.split_whitespace().collect::<Vec<_>>().join(" ");
             if !seen.insert(one_line.to_lowercase()) {
                 continue;
@@ -1104,7 +1145,7 @@ impl Satchel {
         }
 
         // Each message keeps its best passage. The best messages come first.
-        let scores = self.agent.rerank(query, &passages).await?;
+        let scores = self.satchel.agent.rerank(query, &passages).await?;
         let mut best: Vec<Option<(f32, usize)>> = vec![None; candidates.len()];
         for (passage, (&owner, &score)) in owners.iter().zip(&scores).enumerate() {
             match best[owner] {
@@ -1149,7 +1190,7 @@ impl Satchel {
                 continue;
             }
             shown_turns.push(hit.turn);
-            for mut row in self.turn_messages(hit.turn)? {
+            for mut row in self.satchel.turn_messages(hit.turn)? {
                 if row.id == hit.id {
                     row.content = passages[passage].clone();
                     lines.push(Self::transcript_line(&row, zone, None)?);
@@ -1171,14 +1212,14 @@ impl Satchel {
         before: Option<i64>,
         zone: &TimeZone,
     ) -> Result<Vec<String>> {
-        let mut rows = self.searchable(after, before)?;
+        let mut rows = self.satchel.searchable(after, before)?;
         if rows.is_empty() {
             return Ok(Vec::new());
         }
 
         // With no query, the newest saves come first.
         if let Some(query) = query {
-            let vector = self.agent.embed(Agent::SEARCH, query, None).await?;
+            let vector = self.satchel.agent.embed(Agent::SEARCH, query, None).await?;
             rows = Self::rank(query, &vector, rows);
         }
         rows.truncate(SEARCH_RESULTS);
@@ -1211,7 +1252,7 @@ impl Satchel {
                 // A long result shows its two best passages in their order. A filename word at
                 // the end can win the top score, and the second passage then still holds the
                 // answer.
-                let scores = self.agent.rerank(query, &passages).await?;
+                let scores = self.satchel.agent.rerank(query, &passages).await?;
                 let mut scored_passages: Vec<Vec<(f32, usize)>> = vec![Vec::new(); rows.len()];
                 for (passage, (&owner, &score)) in owners.iter().zip(&scores).enumerate() {
                     scored_passages[owner].push((score, passage));
@@ -1342,7 +1383,7 @@ impl Satchel {
     fn prompt_context(&self) -> Result<String> {
         let time_zone = self.time_zone()?;
         let mut text = Self::now_line(time_zone.as_ref())?;
-        let reminders = self.reminders()?;
+        let reminders = self.satchel.reminders()?;
         if !reminders.is_empty() {
             let zone = time_zone.unwrap_or(TimeZone::UTC);
             text.push_str("\nPending reminders:");
@@ -1410,7 +1451,8 @@ impl Satchel {
         }
 
         for (i, part) in parts.into_iter().enumerate() {
-            self.linq
+            self.satchel
+                .linq
                 .send(space_id, &format!("{event_id}:{i}"), part)
                 .await?;
         }

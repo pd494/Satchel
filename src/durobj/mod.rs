@@ -14,6 +14,8 @@ use worker::{
 
 mod harness;
 
+use harness::Harness;
+
 const EVENT_ID_HEADER: &str = "x-event-id";
 const SPACE_ID_HEADER: &str = "x-space-id";
 /// Storage key for the space the alarm replies into.
@@ -379,7 +381,7 @@ impl Satchel {
             storage.sql().exec(SCHEMA, None)?;
         }
 
-        let wait = self.receive(&event_id, &text)?;
+        let wait = Harness { satchel: self }.receive(&event_id, &text)?;
         storage.put(SPACE_ID_KEY, &space_id).await?;
         storage.set_alarm(wait).await?;
         Response::ok("ok")
@@ -837,7 +839,8 @@ impl DurableObject for Satchel {
             .get(SPACE_ID_KEY)
             .await?
             .ok_or_else(|| Error::RustError(format!("missing {SPACE_ID_KEY}")))?;
-        if let Some(wait) = self.inbox(&space_id).await? {
+        let harness = Harness { satchel: self };
+        if let Some(wait) = harness.inbox(&space_id).await? {
             storage.set_alarm(wait).await?;
         }
         Response::ok("ok")
