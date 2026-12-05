@@ -1,22 +1,23 @@
+use super::Satchel;
 use crate::agent::Agent;
 use crate::db::{
-    Db, Role, Row, Saved, Setting, SettingChange, Summary, Token, Turn, UnansweredMessage,
+    Role, Row, Saved, Setting, SettingChange, Summary, Token, Turn, UnansweredMessage,
 };
-use crate::linq::{LinqClient, Part};
+use crate::linq::Part;
 use crate::media::{Kind, Link, Media};
-use crate::page::PAGE_DOMAIN;
 use crate::tools::{Remind, Search, Tapback, ToolCall, ToolResult};
-use crate::user::Usernames;
+use crate::usernames::Usernames;
+use crate::PAGE_DOMAIN;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use jiff::{tz::TimeZone, Timestamp};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::time::Duration;
-use worker::{console_error, Env, Result, SqlStorage};
+use worker::{console_error, Result};
 
-const SYSTEM_PROMPT: &str = include_str!("prompts/system_prompt.md");
-const COMPACT_PROMPT: &str = include_str!("prompts/compact.md");
+const SYSTEM_PROMPT: &str = include_str!("../prompts/system_prompt.md");
+const COMPACT_PROMPT: &str = include_str!("../prompts/compact.md");
 const COMPACT_AT_TOKENS: usize = 4_000;
 const SUMMARY_MAX_CHARS: usize = 2_400;
 const KEEP_RECENT: usize = 10;
@@ -88,28 +89,10 @@ struct Fact {
     value: String,
 }
 
-pub struct Harness {
-    pub db: Db,
-    agent: Agent,
-    linq: LinqClient,
-    env: Env,
-    pub usernames: Usernames,
-}
-
-impl Harness {
-    pub fn new(sql: SqlStorage, env: &Env, usernames: Usernames) -> Result<Self> {
-        Ok(Self {
-            db: Db::open(sql)?,
-            agent: Agent::from_env(env)?,
-            linq: LinqClient::from_env(env)?,
-            env: env.clone(),
-            usernames,
-        })
-    }
-
+impl Satchel {
     /// Saves an inbound text so `inbox` replies to it later. Returns when to run `inbox`: after
     /// `DEBOUNCE`, or sooner when a reminder is due first.
-    pub fn receive(&self, event_id: &str, text: &str) -> Result<Duration> {
+    pub(super) fn receive(&self, event_id: &str, text: &str) -> Result<Duration> {
         self.db.save_user_message(event_id, text)?;
         let debounced = Timestamp::now().as_second() + DEBOUNCE;
         Ok(Self::until(
@@ -145,7 +128,7 @@ impl Harness {
 
     /// Replies to every unanswered message.
     /// Returns how long until the next reminder or waiting burst, or `None` if none is pending.
-    pub async fn inbox(&self, space_id: &str) -> Result<Option<Duration>> {
+    pub(super) async fn inbox(&self, space_id: &str) -> Result<Option<Duration>> {
         // Show the user that Satchel read the chat. A failure here does not stop the replies.
         if let Err(error) = self.linq.mark_read(space_id).await {
             console_error!("mark read failed: {error}");
@@ -252,7 +235,7 @@ impl Harness {
             return Ok(text.clone());
         }
 
-        let username = self.usernames.username(None).await?;
+        let username = Usernames::username(&self.env, &self.user_do_id(), None).await?;
         let text = match (last_try, username) {
             (false, Some(username)) => self.run_agent(burst, message, &username).await?,
             (false, None) => self.onboard(burst, message).await?,
@@ -287,7 +270,9 @@ impl Harness {
         if last_reply.map(|row| &row.content) != Some(&confirm) {
             return Ok(confirm);
         }
-        if self.usernames.username(Some(&name)).await? != Some(name.clone()) {
+        if Usernames::username(&self.env, &self.user_do_id(), Some(&name)).await?
+            != Some(name.clone())
+        {
             return Ok(format!("{name} is taken. Pick another one."));
         }
         let link = self.page_link(&name)?;
@@ -1432,9 +1417,8 @@ impl Harness {
         }
 
         for url in urls {
-            let media = Media::parse(&url);
             let linq_id = url.rsplit('/').nth(1).unwrap_or_default().to_owned();
-            let part = match media.kind {
+            let part = match Kind::from_url(&url) {
                 Kind::Link | Kind::Note => Part::Link(url),
                 Kind::Voice => Part::Voice(linq_id),
                 _ => Part::Media(linq_id),

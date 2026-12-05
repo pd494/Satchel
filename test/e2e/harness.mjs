@@ -219,6 +219,6 @@ export function describe(summary) {
 /** Paths of the Durable Object databases, one per chat. */
 export function userDatabases() {
   return readdirSync(storage, { recursive: true })
-    .filter((path) => path.includes("User") && path.endsWith(".sqlite") && !path.endsWith("metadata.sqlite"))
+    .filter((path) => path.includes("Satchel") && path.endsWith(".sqlite") && !path.endsWith("metadata.sqlite"))
     .map((path) => join(storage, path));
 }

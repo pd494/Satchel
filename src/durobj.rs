@@ -1,26 +1,30 @@
+use crate::agent::Agent;
 use crate::db::{Db, SettingChange, Token};
-use crate::harness::Harness;
+use crate::linq::{InboundMessage, LinqClient};
+use crate::usernames::Usernames;
 use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::json;
 use worker::{
-    durable_object, D1Database, DurableObject, Env, Error, Headers, Method, Request, RequestInit,
-    Response, Result, State,
+    durable_object, DurableObject, Env, Error, Headers, Method, Request, RequestInit, Response,
+    Result, State,
 };
+
+mod harness;
 
 const EVENT_ID_HEADER: &str = "x-event-id";
 const SPACE_ID_HEADER: &str = "x-space-id";
 /// Storage key for the space the alarm replies into.
 const SPACE_ID_KEY: &str = "space_id";
 const SESSION_COOKIE: &str = "__Host-session";
-pub const RESERVED_SUBDOMAINS: [&str; 9] = [
-    "api", "dev", "webhook", "www", "app", "my", "mail", "admin", "help",
-];
 
 #[durable_object]
-pub struct User {
+pub struct Satchel {
     state: State,
-    harness: Harness,
+    db: Db,
+    agent: Agent,
+    linq: LinqClient,
+    env: Env,
 }
 
 #[derive(Deserialize)]
@@ -33,81 +37,23 @@ struct Visibility {
     public: bool,
 }
 
-pub struct Usernames {
-    db: D1Database,
-    user_do_id: String,
-}
+impl Satchel {
+    pub const BINDING: &str = "SATCHEL";
 
-impl Usernames {
-    pub fn parse(text: &str) -> Option<String> {
-        let name = text.trim().to_lowercase();
-        let allowed = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
-        let valid = (3..=30).contains(&name.len())
-            && name.chars().all(allowed)
-            && !name.starts_with('-')
-            && !name.ends_with('-');
-        if valid {
-            Some(name)
-        } else {
-            None
-        }
-    }
-
-    pub async fn username(&self, claim: Option<&str>) -> Result<Option<String>> {
-        let not_reserved = claim.filter(|name| !RESERVED_SUBDOMAINS.contains(name));
-        if let Some(name) = not_reserved {
-            let insert_query = "INSERT INTO usernames (username, user_do_id, claimed_at) \
-                VALUES (?, ?, unixepoch()) ON CONFLICT DO NOTHING";
-            self.db
-                .prepare(insert_query)
-                .bind(&[name.into(), self.user_do_id.as_str().into()])?
-                .run()
-                .await?;
-        }
-        let select_query = "SELECT username FROM usernames WHERE user_do_id = ?";
-        let statement = self
-            .db
-            .prepare(select_query)
-            .bind(&[self.user_do_id.as_str().into()])?;
-        statement.first::<String>(Some("username")).await
-    }
-
-    pub async fn user_do_id(db: &D1Database, name: &str) -> Result<Option<String>> {
-        let select_query = "SELECT user_do_id FROM usernames WHERE username = ?";
-        let statement = db.prepare(select_query).bind(&[name.into()])?;
-        statement.first::<String>(Some("user_do_id")).await
-    }
-
-    pub async fn release(&self) -> Result<()> {
-        let delete_query = "DELETE FROM usernames WHERE user_do_id = ?";
-        self.db
-            .prepare(delete_query)
-            .bind(&[self.user_do_id.as_str().into()])?
-            .run()
-            .await?;
-        Ok(())
-    }
-}
-
-impl User {
     /// Hands one inbound text to the sender's Durable Object, which replies from its alarm.
-    pub async fn send(
-        env: &Env,
-        sender_id: &str,
-        text: &str,
-        event_id: &str,
-        space_id: &str,
-    ) -> Result<()> {
-        let stub = env.durable_object("USER")?.get_by_name(sender_id)?;
+    pub async fn send(env: &Env, message: &InboundMessage) -> Result<()> {
+        let stub = env
+            .durable_object(Self::BINDING)?
+            .get_by_name(&message.sender_id)?;
 
         let headers = Headers::new();
-        headers.set(EVENT_ID_HEADER, event_id)?;
-        headers.set(SPACE_ID_HEADER, space_id)?;
+        headers.set(EVENT_ID_HEADER, &message.event_id)?;
+        headers.set(SPACE_ID_HEADER, &message.space_id)?;
         let request = Request::new_with_init(
             "https://do/",
             RequestInit::new()
                 .with_method(Method::Post)
-                .with_body(Some(text.into()))
+                .with_body(Some(message.text.as_str().into()))
                 .with_headers(headers),
         )?;
         let mut response = stub.fetch_with_request(request).await?;
@@ -116,10 +62,14 @@ impl User {
             status => {
                 let detail = response.text().await.unwrap_or_default();
                 Err(Error::RustError(format!(
-                    "User DO returned {status} {detail}"
+                    "Satchel DO returned {status} {detail}"
                 )))
             }
         }
+    }
+
+    fn user_do_id(&self) -> String {
+        self.state.id().to_string()
     }
 
     /// Saves the user's text and sets the alarm that replies to it.
@@ -134,20 +84,21 @@ impl User {
             .get(SPACE_ID_HEADER)?
             .ok_or_else(|| Error::RustError(format!("missing {SPACE_ID_HEADER}")))?;
 
+        let storage = self.state.storage();
         if text.trim().eq_ignore_ascii_case("reset") {
-            self.harness.usernames.release().await?;
-            self.state.storage().delete_all().await?;
-            Db::open(self.state.storage().sql())?;
+            Usernames::release(&self.env, &self.user_do_id()).await?;
+            storage.delete_all().await?;
+            Db::open(storage.sql())?;
         }
 
-        let wait = self.harness.receive(&event_id, &text)?;
-        self.state.storage().put(SPACE_ID_KEY, &space_id).await?;
-        self.state.storage().set_alarm(wait).await?;
+        let wait = self.receive(&event_id, &text)?;
+        storage.put(SPACE_ID_KEY, &space_id).await?;
+        storage.set_alarm(wait).await?;
         Response::ok("ok")
     }
 
     fn page(&self, req: &Request) -> Result<Response> {
-        let public = self.harness.db.page_is_public()?;
+        let public = self.db.page_is_public()?;
         let signed_in = self.signed_in(req)?;
         Self::json(json!({ "public": public, "signed_in": signed_in }))
     }
@@ -156,11 +107,11 @@ impl User {
         let Ok(sign_in) = req.json::<SignIn>().await else {
             return Response::error("bad request", 400);
         };
-        if !self.harness.db.take_sign_in_token(&sign_in.token)? {
+        if !self.db.take_sign_in_token(&sign_in.token)? {
             let expired = json!({ "error": "This sign-in link expired or was already used." });
             return Ok(Self::json(expired)?.with_status(401));
         }
-        let session = self.harness.db.new_token(Token::Session)?;
+        let session = self.db.new_token(Token::Session)?;
         let max_age = Token::Session.lifetime_seconds();
         let mut response = Self::json(json!({ "signed_in": true }))?;
         response.headers_mut().set(
@@ -182,9 +133,11 @@ impl User {
         } else {
             "private"
         };
-        let change = SettingChange::parse("page", value).map_err(Error::RustError)?;
-        self.harness
-            .db
+        let change = SettingChange::Set {
+            key: "page".to_string(),
+            value: value.to_string(),
+        };
+        self.db
             .change_setting(&change, Timestamp::now().as_second())?;
         Self::json(json!({ "public": visibility.public }))
     }
@@ -195,7 +148,7 @@ impl User {
         };
         for cookie in cookies.split(';') {
             if let Some(session) = cookie.trim().strip_prefix(&format!("{SESSION_COOKIE}=")) {
-                return self.harness.db.has_session(session);
+                return self.db.has_session(session);
             }
         }
         Ok(false)
@@ -208,14 +161,15 @@ impl User {
     }
 }
 
-impl DurableObject for User {
+impl DurableObject for Satchel {
     fn new(state: State, env: Env) -> Self {
-        let usernames = Usernames {
-            db: env.d1("USERNAMES").expect("USERNAMES binding"),
-            user_do_id: state.id().to_string(),
-        };
-        let harness = Harness::new(state.storage().sql(), &env, usernames).expect("harness setup");
-        Self { state, harness }
+        Self {
+            db: Db::open(state.storage().sql()).expect("db setup"),
+            agent: Agent::from_env(&env).expect("agent setup"),
+            linq: LinqClient::from_env(&env).expect("linq setup"),
+            state,
+            env,
+        }
     }
 
     async fn fetch(&self, req: Request) -> Result<Response> {
@@ -229,14 +183,13 @@ impl DurableObject for User {
     }
 
     async fn alarm(&self) -> Result<Response> {
-        let space_id: String = self
-            .state
-            .storage()
+        let storage = self.state.storage();
+        let space_id: String = storage
             .get(SPACE_ID_KEY)
             .await?
             .ok_or_else(|| Error::RustError(format!("missing {SPACE_ID_KEY}")))?;
-        if let Some(wait) = self.harness.inbox(&space_id).await? {
-            self.state.storage().set_alarm(wait).await?;
+        if let Some(wait) = self.inbox(&space_id).await? {
+            storage.set_alarm(wait).await?;
         }
         Response::ok("ok")
     }

@@ -14,7 +14,7 @@ use worker::{Error, Result, SqlStorage, SqlStorageValue};
 /// +----+-----------+------------------+----------+----------+----------+------+------------+
 /// ```
 /// `sent` on a user message means it was answered, by its own reply or a later one.
-pub const SCHEMA: &str = r#"
+const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS messages (
     id         INTEGER PRIMARY KEY,
     role       TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
@@ -50,7 +50,6 @@ CREATE TABLE IF NOT EXISTS saved (
     context     TEXT,
     vector      BLOB,
     image       BLOB,
-    attempts    INTEGER NOT NULL DEFAULT 0,
     created_at  INTEGER NOT NULL DEFAULT (unixepoch()),
     due_at      INTEGER,
     repeat      TEXT,
@@ -121,7 +120,7 @@ const REMINDERS: &str = "SELECT r.id, r.content, r.due_at, r.repeat, r.until_at,
     WHERE u.message_id = r.message_id AND u.media != 'note') AS urls \
     FROM saved AS r WHERE r.due_at IS NOT NULL";
 
-const SAVED: &str = "id, media, content, context, description, created_at, vector";
+const SAVED: &str = "id, media, content, description, created_at, vector";
 
 const MAX_IMAGE_BYTES: usize = 1_000_000;
 
@@ -138,8 +137,6 @@ pub struct Saved {
     pub media: String,
     /// The URL of a link or file, or the text of a note.
     pub content: String,
-    /// The user's words about the item.
-    pub context: Option<String>,
     pub description: Option<String>,
     pub created_at: i64,
     /// Little-endian `f32` bytes from `Agent::embed`.
@@ -477,17 +474,17 @@ impl Db {
     }
 
     /// Inserts the user's message; returns `false` if `event_id` was already saved.
-    pub fn save_user_message(&self, event_id: &str, content: &str) -> Result<bool> {
+    pub fn save_user_message(&self, event_id: &str, content: &str) -> Result<()> {
         let insert_query = "INSERT OR IGNORE INTO messages (role, event_id, content) \
             VALUES ('user', ?, ?)";
-        let cursor = self.sql.exec(
+        self.sql.exec(
             insert_query,
             Some(vec![
                 SqlStorageValue::String(event_id.to_string()),
                 SqlStorageValue::String(content.to_string()),
             ]),
         )?;
-        Ok(cursor.rows_written() > 0)
+        Ok(())
     }
 
     /// Inserts the assistant's reply, linked to the user message it answers via `reply_to`.
@@ -605,13 +602,12 @@ impl Db {
     /// Whether a saved link or file has the URL `url`. A note or a reminder is the model's words,
     /// so its text never counts.
     pub fn is_saved(&self, url: &str) -> Result<bool> {
-        let select_query =
-            format!("SELECT {SAVED} FROM saved WHERE content = ? AND media != 'note' LIMIT 1");
-        let rows: Vec<Saved> = self
+        let select_query = "SELECT 1 FROM saved WHERE content = ? AND media != 'note' LIMIT 1";
+        let found: Vec<serde_json::Value> = self
             .sql
-            .exec(&select_query, Some(vec![url.into()]))?
+            .exec(select_query, Some(vec![url.into()]))?
             .to_array()?;
-        Ok(!rows.is_empty())
+        Ok(!found.is_empty())
     }
 
     pub fn upsert_saved(
@@ -643,7 +639,7 @@ impl Db {
                 &insert_query,
                 Some(vec![
                     message_id.into(),
-                    item.get_type().into(),
+                    item.kind.get_type().into(),
                     item.content.as_str().into(),
                     item.title.as_deref().into(),
                     context.into(),

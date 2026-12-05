@@ -110,12 +110,10 @@ impl TryFrom<RawRemind> for Remind {
     type Error = String;
 
     fn try_from(raw: RawRemind) -> Result<Self, Self::Error> {
-        let time_zone = raw
-            .time_zone
-            .as_deref()
-            .map(TimeZone::get)
-            .transpose()
-            .map_err(|error| error.to_string())?;
+        let time_zone = match raw.time_zone.as_deref() {
+            Some(name) => Some(TimeZone::get(name).map_err(|error| error.to_string())?),
+            None => None,
+        };
 
         if raw.until.is_some() && time_zone.is_none() {
             return Err("time_zone is required with until".to_string());
@@ -131,12 +129,15 @@ impl TryFrom<RawRemind> for Remind {
         }
         .map_err(|error| error.to_string())?;
 
-        let until_at = raw
-            .until
-            .map(|until| until.to_zoned_datetime(due.time_zone().clone()))
-            .transpose()
-            .map_err(|error| error.to_string())?
-            .map(|until| until.timestamp().as_second());
+        let until_at = match raw.until {
+            Some(until) => {
+                let until = until
+                    .to_zoned_datetime(due.time_zone().clone())
+                    .map_err(|error| error.to_string())?;
+                Some(until.timestamp().as_second())
+            }
+            None => None,
+        };
 
         if let Some(repeat) = raw.repeat {
             let next = due.checked_add(repeat).map_err(|error| error.to_string())?;
