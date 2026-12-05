@@ -1,15 +1,39 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react"
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+} from "react"
 
 import { FilterMenu } from "@/components/FilterMenu"
 import { SearchIcon } from "@/components/icons"
+import { DesktopDetail, PhoneDetail } from "@/components/ItemDetail"
+import { COLUMN_GAP_DESKTOP, COLUMN_GAP_PHONE, Masonry, type Motion } from "@/components/Masonry"
 import { PhoneSheet, SheetScaleContext } from "@/components/PhoneSheet"
 import { PrivacyPopoverBody, PrivacySheetBody } from "@/components/PrivacyPanel"
 import { PrivacyPill } from "@/components/PrivacyPill"
+import { Dialog, DialogContent } from "@/components/ui/dialog"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { matchesKinds, matchesQuery, NO_FILTERS, savedInRange, type Filters } from "@/filters"
 import { useDesktop } from "@/hooks/use-media-query"
+import { formatCount } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import type { Item } from "@/types"
+
+const PAGE_SIZE = 60
+
+function subscribeToResize(notify: () => void) {
+  window.addEventListener("resize", notify)
+  return () => window.removeEventListener("resize", notify)
+}
+
+function currentColumnCount() {
+  if (innerWidth >= 1000) return 4
+  if (innerWidth >= 700) return 3
+  return 2
+}
 
 function EmptyState({
   query,
@@ -60,19 +84,28 @@ export function Board({
   onVisibilityChange: (isPublic: boolean) => void
 }) {
   const desktop = useDesktop()
+  const columnCount = useSyncExternalStore(subscribeToResize, currentColumnCount)
   const screenRef = useRef<HTMLDivElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
+  const moreRef = useRef<HTMLDivElement>(null)
 
   const [searchText, setSearchText] = useState("")
   const [filters, setFilters] = useState<Filters>(NO_FILTERS)
+  const [motion, setMotion] = useState<Motion>("rise")
+  const [shown, setShown] = useState(PAGE_SIZE)
   const [scrolled, setScrolled] = useState(false)
+  const [detailItem, setDetailItem] = useState<Item | null>(null)
+  const [detailOpen, setDetailOpen] = useState(false)
   const [privacyOpen, setPrivacyOpen] = useState(false)
   const [sheeted, setSheeted] = useState(false)
   const [dragProgress, setDragProgress] = useState<number | null>(null)
-  const [layoutDesktop, setLayoutDesktop] = useState(desktop)
+  const [layoutKey, setLayoutKey] = useState(`${desktop}-${columnCount}`)
 
-  if (layoutDesktop !== desktop) {
-    setLayoutDesktop(desktop)
+  const currentLayoutKey = `${desktop}-${columnCount}`
+  if (layoutKey !== currentLayoutKey) {
+    setLayoutKey(currentLayoutKey)
+    setMotion("still")
+    setDetailOpen(false)
     setPrivacyOpen(false)
   }
 
@@ -84,8 +117,24 @@ export function Board({
       ),
     [items, filters, query],
   )
+  const pagedItems = useMemo(() => visibleItems.slice(0, shown), [visibleItems, shown])
+  const hasMore = visibleItems.length > shown
 
   const sheetScale = useMemo(() => ({ setSheeted, setDragProgress }), [])
+
+  useEffect(() => {
+    const sentinel = moreRef.current
+    const screen = screenRef.current
+    if (!sentinel || !screen) return
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) setShown((count) => count + PAGE_SIZE)
+      },
+      { root: screen, rootMargin: "600px" },
+    )
+    observer.observe(sentinel)
+    return () => observer.disconnect()
+  }, [hasMore])
 
   useEffect(() => {
     function focusSearchOnShortcut(event: KeyboardEvent) {
@@ -110,6 +159,23 @@ export function Board({
 
   useEffect(updateScrolled, [desktop])
 
+  function changeSearch(text: string) {
+    setSearchText(text)
+    setShown(PAGE_SIZE)
+    setMotion("still")
+  }
+
+  function changeFilters(next: Filters, nextMotion: Motion) {
+    setFilters(next)
+    setShown(PAGE_SIZE)
+    setMotion(nextMotion)
+  }
+
+  function openItem(item: Item) {
+    setDetailItem(item)
+    setDetailOpen(true)
+  }
+
   const progress = dragProgress ?? (sheeted && !desktop ? 0 : 1)
   const wrapStyle: CSSProperties =
     progress === 1
@@ -120,6 +186,7 @@ export function Board({
         }
 
   const title = `${username}'s satchel`
+  const count = `${formatCount(items.length)} saved`
   const shortcutHint = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘K" : "Ctrl K"
 
   return (
@@ -146,6 +213,7 @@ export function Board({
                 <h1 className="mt-2 font-gs text-[32px] leading-[1.05] font-bold tracking-[-.035em] [overflow-wrap:anywhere]">
                   {title}
                 </h1>
+                <div className="mt-1.5 text-[13px] text-gray">{count}</div>
               </div>
             )}
             <div
@@ -169,9 +237,12 @@ export function Board({
               {desktop && (
                 <div className="mr-2 flex min-w-0 items-center gap-3">
                   <img className="size-[34px] flex-none rounded-full object-cover" src="/avatar.png" alt="" />
-                  <h1 className="m-0 truncate font-gs text-[26px] leading-none font-bold tracking-[-.03em] whitespace-nowrap">
-                    {title}
-                  </h1>
+                  <div className="min-w-0">
+                    <h1 className="m-0 truncate font-gs text-[26px] leading-none font-bold tracking-[-.03em] whitespace-nowrap">
+                      {title}
+                    </h1>
+                    <div className="mt-1.5 text-[13px] text-gray">{count}</div>
+                  </div>
                 </div>
               )}
               <label className="flex h-[38px] items-center gap-[7px] rounded-xl bg-[rgba(118,118,128,.12)] px-2.5 desk:h-8 desk:rounded-lg desk:bg-[rgba(118,118,128,.1)] desk:px-[9px] desk:shadow-[inset_0_0_0_.5px_rgba(0,0,0,.04)] desk:transition-[box-shadow,background] desk:duration-150 desk:focus-within:bg-white desk:focus-within:shadow-[0_0_0_3.5px_rgba(11,132,254,.35),inset_0_0_0_1px_rgba(11,132,254,.6)]">
@@ -189,7 +260,7 @@ export function Board({
                   placeholder={desktop ? "Search your satchel" : "Search"}
                   aria-label="Search your satchel"
                   value={searchText}
-                  onChange={(event) => setSearchText(event.target.value)}
+                  onChange={(event) => changeSearch(event.target.value)}
                 />
                 {desktop && !searchText && (
                   <span
@@ -205,7 +276,7 @@ export function Board({
                     aria-label="Clear"
                     onClick={(event) => {
                       event.preventDefault()
-                      setSearchText("")
+                      changeSearch("")
                       searchRef.current?.focus()
                     }}
                   >
@@ -215,7 +286,7 @@ export function Board({
                   </button>
                 )}
               </label>
-              <FilterMenu items={items} filters={filters} onFiltersChange={setFilters} />
+              <FilterMenu items={items} filters={filters} onFiltersChange={changeFilters} />
               {desktop && signedIn && (
                 <div className="ml-2 flex justify-end">
                   <Popover open={privacyOpen} onOpenChange={setPrivacyOpen} modal>
@@ -229,12 +300,35 @@ export function Board({
                 </div>
               )}
             </div>
-            {visibleItems.length === 0 && (
-              <EmptyState query={query} hasItems={items.length > 0} onClearFilters={() => setFilters(NO_FILTERS)} />
+            {visibleItems.length === 0 ? (
+              <EmptyState
+                query={query}
+                hasItems={items.length > 0}
+                onClearFilters={() => changeFilters(NO_FILTERS, "fade")}
+              />
+            ) : (
+              <Masonry
+                items={pagedItems}
+                columnCount={columnCount}
+                motion={motion}
+                gap={desktop ? COLUMN_GAP_DESKTOP : COLUMN_GAP_PHONE}
+                onOpen={openItem}
+              />
             )}
+            <div ref={moreRef} className={cn("h-px", !hasMore && "hidden")} />
           </div>
         </div>
       </div>
+      {desktop && (
+        <Dialog open={detailOpen} onOpenChange={setDetailOpen}>
+          <DialogContent>{detailItem && <DesktopDetail item={detailItem} />}</DialogContent>
+        </Dialog>
+      )}
+      {!desktop && (
+        <PhoneSheet open={detailOpen} onOpenChange={setDetailOpen}>
+          {detailItem && <PhoneDetail item={detailItem} />}
+        </PhoneSheet>
+      )}
       {!desktop && signedIn && (
         <PhoneSheet open={privacyOpen} onOpenChange={setPrivacyOpen}>
           <PrivacySheetBody isPublic={isPublic} onChange={onVisibilityChange} />
