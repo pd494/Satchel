@@ -61,7 +61,7 @@ export async function saveVisibility(isPublic: boolean): Promise<VisibilityResul
 
 export function openLive() {
   const scheme = location.protocol === "https:" ? "wss" : "ws"
-  return new WebSocket(`${scheme}://${location.host}/api/live`)
+  return new WebSocket(`${scheme}://${location.host}/api/items`)
 }
 
 export function applyLiveMessage(current: Item[], message: LiveMessage): Item[] {
