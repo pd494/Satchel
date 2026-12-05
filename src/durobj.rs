@@ -133,10 +133,7 @@ impl Satchel {
         } else {
             "private"
         };
-        let change = SettingChange::Set {
-            key: "page".to_string(),
-            value: value.to_string(),
-        };
+        let change = SettingChange::parse("page", value).map_err(Error::RustError)?;
         self.db
             .change_setting(&change, Timestamp::now().as_second())?;
         Self::json(json!({ "public": visibility.public }))

@@ -55,11 +55,11 @@ pub enum Kind {
 
 impl Kind {
     pub fn from_url(url: &str) -> Self {
-        let path = match Url::parse(url) {
-            Ok(url) => url.path().to_owned(),
-            Err(_) => String::new(),
+        let Ok(url) = Url::parse(url) else {
+            return Kind::Link;
         };
-        let filename = path
+        let filename = url
+            .path()
             .strip_prefix("/attachments/partners/")
             .and_then(|path| path.rsplit_once('/'))
             .map(|(_, filename)| filename.to_ascii_lowercase());

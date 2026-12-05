@@ -473,7 +473,6 @@ impl Db {
         Ok(true)
     }
 
-    /// Inserts the user's message; returns `false` if `event_id` was already saved.
     pub fn save_user_message(&self, event_id: &str, content: &str) -> Result<()> {
         let insert_query = "INSERT OR IGNORE INTO messages (role, event_id, content) \
             VALUES ('user', ?, ?)";

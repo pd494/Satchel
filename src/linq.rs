@@ -148,8 +148,9 @@ impl LinqWebhook {
         let key = BASE64
             .decode(secret.trim_start_matches("whsec_"))
             .map_err(|error| Error::RustError(format!("LINQ_WEBHOOK_SECRET: {error}")))?;
-        let mut mac = Hmac::<Sha256>::new_from_slice(&key)
-            .map_err(|error| Error::RustError(format!("LINQ_WEBHOOK_SECRET: {error}")))?;
+        let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(&key) else {
+            return Ok(LinqRequestOutcome::BadSignature);
+        };
         mac.update(format!("{id}.{timestamp}.{body}").as_bytes());
         let expected = BASE64.encode(mac.finalize().into_bytes());
         let mut signed = false;

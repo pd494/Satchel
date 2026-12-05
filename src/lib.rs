@@ -24,15 +24,13 @@ struct Api;
 async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     let url = req.url()?;
     let host = url.host_str().unwrap_or_default();
-    let subdomain = match host.strip_suffix(PAGE_DOMAIN) {
-        Some(subdomain) => Some(subdomain),
-        None => host.strip_suffix("localhost"),
-    };
-    let name = subdomain.and_then(|subdomain| subdomain.strip_suffix('.'));
+    let name = host
+        .strip_suffix(PAGE_DOMAIN)
+        .or_else(|| host.strip_suffix("localhost"))
+        .and_then(|subdomain| subdomain.strip_suffix('.'))
+        .filter(|name| !RESERVED_SUBDOMAINS.contains(name));
     if let Some(name) = name {
-        if !RESERVED_SUBDOMAINS.contains(&name) {
-            return Api::page(req, &env, name).await;
-        }
+        return Api::page(req, &env, name).await;
     }
 
     match (req.method(), req.path().as_str()) {
