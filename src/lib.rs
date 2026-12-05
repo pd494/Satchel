@@ -30,7 +30,10 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         .and_then(|subdomain| subdomain.strip_suffix('.'))
         .filter(|name| !RESERVED_SUBDOMAINS.contains(name));
     if let Some(name) = name {
-        return Api::page(req, &env, name).await;
+        if req.path().starts_with("/api/") {
+            return Api::page_api(req, &env, name).await;
+        }
+        return Api::page_files(req, &env).await;
     }
 
     match (req.method(), req.path().as_str()) {
@@ -52,27 +55,25 @@ impl Api {
         Response::ok("ok")
     }
 
-    // The page's files are the same for every user. An `/api/` request goes to the user's
-    // Durable Object as a new request with only the cookie and the body. No browser request can
-    // reach the text door, `POST /`.
-    async fn page(mut req: Request, env: &Env, name: &str) -> Result<Response> {
+    async fn page_files(req: Request, env: &Env) -> Result<Response> {
+        if req.method() != Method::Get {
+            return Response::error("not found", 404);
+        }
+        let file = env.assets("ASSETS")?.fetch_request(req).await?;
+        let headers = Headers::new();
+        for (key, value) in file.headers().entries() {
+            headers.set(&key, &value)?;
+        }
+        headers.set("content-security-policy", CONTENT_SECURITY_POLICY)?;
+        headers.set("referrer-policy", "no-referrer")?;
+        headers.set("x-content-type-options", "nosniff")?;
+        headers.set("strict-transport-security", "max-age=31536000")?;
+        Ok(file.with_headers(headers))
+    }
+
+    async fn page_api(mut req: Request, env: &Env, name: &str) -> Result<Response> {
         let url = req.url()?;
         let path = url.path().to_string();
-        if !path.starts_with("/api/") {
-            if req.method() != Method::Get {
-                return Response::error("not found", 404);
-            }
-            let file = env.assets("ASSETS")?.fetch_request(req).await?;
-            let headers = Headers::new();
-            for (key, value) in file.headers().entries() {
-                headers.set(&key, &value)?;
-            }
-            headers.set("content-security-policy", CONTENT_SECURITY_POLICY)?;
-            headers.set("referrer-policy", "no-referrer")?;
-            headers.set("x-content-type-options", "nosniff")?;
-            headers.set("strict-transport-security", "max-age=31536000")?;
-            return Ok(file.with_headers(headers));
-        }
 
         let Some(user_do_id) = Usernames::user_do_id(env, name).await? else {
             return Response::error("No satchel here.", 404);

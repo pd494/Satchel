@@ -39,7 +39,6 @@ pub enum Part {
 }
 
 impl LinqClient {
-    /// `LINQ_API` overrides the Linq URL. The end-to-end tests point it at a fake Linq.
     pub fn from_env(env: &Env) -> Result<Self> {
         let api = match env.var("LINQ_API") {
             Ok(api) => api.to_string(),
@@ -49,7 +48,6 @@ impl LinqClient {
         Ok(Self { api, api_key })
     }
 
-    /// Linq drops a repeated `idempotency_key`. A voice memo goes to its own endpoint.
     pub async fn send(&self, space_id: &str, idempotency_key: &str, part: Part) -> Result<()> {
         let part = match part {
             Part::Text(text) => json!({ "type": "text", "value": text }),
@@ -85,7 +83,7 @@ impl LinqClient {
         self.post(&format!("chats/{space_id}/read"), None).await
     }
 
-    /// Shows or hides the typing indicator. Sending a message also hides it.
+    /// Sending a message clears the typing indicator.
     pub async fn typing(&self, space_id: &str, on: bool) -> Result<()> {
         let method = if on { Method::Post } else { Method::Delete };
         self.request(method, &format!("chats/{space_id}/typing"), None)
@@ -120,7 +118,6 @@ impl LinqClient {
 }
 
 impl LinqWebhook {
-    /// Checks the Standard Webhooks signature, then reads the text out of the event.
     pub async fn receive(mut req: Request, env: &Env) -> Result<LinqRequestOutcome> {
         let id = req.headers().get("webhook-id")?;
         let timestamp = req.headers().get("webhook-timestamp")?;
