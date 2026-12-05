@@ -23,7 +23,7 @@
   ],
   "ai": { "binding": "AI" },
   "images": { "binding": "IMAGES" },
-  "observability": { "enabled": true },
+  "observability": { "enabled": true, "traces": { "enabled": true, "head_sampling_rate": 1 } },
   "assets": {
     "directory": "./page/dist",
     "binding": "ASSETS",
