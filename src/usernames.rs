@@ -14,7 +14,8 @@ impl Usernames {
         let valid = (3..=30).contains(&name.len())
             && name.chars().all(allowed)
             && !name.starts_with('-')
-            && !name.ends_with('-');
+            && !name.ends_with('-')
+            && !RESERVED_SUBDOMAINS.contains(&name.as_str());
         if valid {
             Some(name)
         } else {
@@ -28,8 +29,7 @@ impl Usernames {
         claim: Option<&str>,
     ) -> Result<Option<String>> {
         let db = env.d1(BINDING)?;
-        let not_reserved = claim.filter(|name| !RESERVED_SUBDOMAINS.contains(name));
-        if let Some(name) = not_reserved {
+        if let Some(name) = claim {
             let insert_query = "INSERT INTO usernames (username, user_do_id, claimed_at) \
                 VALUES (?, ?, unixepoch()) ON CONFLICT DO NOTHING";
             db.prepare(insert_query)
