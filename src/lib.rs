@@ -1,15 +1,15 @@
 mod agent;
 pub mod db;
+pub mod durobj;
 mod harness;
 pub mod linq;
 mod media;
 mod page;
 mod tools;
-pub mod user;
 
+use durobj::User;
 use linq::{LinqRequestOutcome, LinqWebhook};
 use page::Page;
-use user::User;
 use worker::{event, Context, Env, Method, Request, Response, Result};
 
 /// Worker entry point and HTTP routing.
