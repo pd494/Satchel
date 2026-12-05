@@ -1,8 +1,7 @@
-use super::Satchel;
-use crate::agent::Agent;
-use crate::durobj::db::{
-    Role, Row, Saved, Setting, SettingChange, Summary, Token, Turn, UnansweredMessage,
+use super::{
+    Role, Row, Satchel, Saved, Setting, SettingChange, Summary, Token, Turn, UnansweredMessage,
 };
+use crate::agent::Agent;
 use crate::linq::Part;
 use crate::media::{Kind, Link, Media};
 use crate::tools::{Remind, Search, Tapback, ToolCall, ToolResult};
@@ -93,10 +92,10 @@ impl Satchel {
     /// Saves an inbound text so `inbox` replies to it later. Returns when to run `inbox`: after
     /// `DEBOUNCE`, or sooner when a reminder is due first.
     pub(super) fn receive(&self, event_id: &str, text: &str) -> Result<Duration> {
-        self.db.save_user_message(event_id, text)?;
+        self.save_user_message(event_id, text)?;
         let debounced = Timestamp::now().as_second() + DEBOUNCE;
         Ok(Self::until(
-            self.db.next_due()?.unwrap_or(debounced).min(debounced),
+            self.next_due()?.unwrap_or(debounced).min(debounced),
         ))
     }
 
@@ -107,7 +106,7 @@ impl Satchel {
     fn queue_due_reminders(&self) -> Result<()> {
         let zone = self.time_zone()?.unwrap_or(TimeZone::UTC);
         let now = Timestamp::now().as_second();
-        for reminder in self.db.due_reminders(now)? {
+        for reminder in self.due_reminders(now)? {
             let event_id = format!(
                 "{REMINDER_EVENT_PREFIX}{}:{}",
                 reminder.id, reminder.schedule.due_at
@@ -118,9 +117,9 @@ impl Satchel {
                 content.push_str(urls);
             }
 
-            self.db.save_user_message(&event_id, &content)?;
+            self.save_user_message(&event_id, &content)?;
             let next = reminder.next_fire(&zone)?;
-            self.db.set_reminder(reminder.id, next.as_ref())?;
+            self.set_reminder(reminder.id, next.as_ref())?;
         }
 
         Ok(())
@@ -148,12 +147,12 @@ impl Satchel {
         // replaces it. It waits out its debounce, not the next reminder. A text Satchel kept
         // after a failed send is tried again now.
         if burst_due_at.is_none() {
-            let waiting = Self::next_turn(self.db.unanswered()?);
+            let waiting = Self::next_turn(self.unanswered()?);
             burst_due_at = waiting.last().map(|message| message.created_at + DEBOUNCE);
         }
 
         // Wake for the next reminder or the waiting burst, whichever comes first.
-        let wake_at = match (self.db.next_due()?, burst_due_at) {
+        let wake_at = match (self.next_due()?, burst_due_at) {
             (Some(reminder), Some(burst)) => reminder.min(burst),
             (Some(reminder), None) => reminder,
             (None, Some(burst)) => burst,
@@ -168,7 +167,7 @@ impl Satchel {
     async fn reply_all(&self, space_id: &str) -> Result<Option<i64>> {
         let mut burst_due_at = None;
         loop {
-            let burst = Self::next_turn(self.db.unanswered()?);
+            let burst = Self::next_turn(self.unanswered()?);
             let Some(message) = burst.last() else {
                 break;
             };
@@ -183,7 +182,7 @@ impl Satchel {
             // still counts toward `MAX_ATTEMPTS`, and a new text does not restart the count.
             let last_try = burst.iter().any(|sent| sent.attempts >= MAX_ATTEMPTS);
             for sent in &burst {
-                self.db.record_attempt(&sent.event_id)?;
+                self.record_attempt(&sent.event_id)?;
             }
 
             // Get the reply: the stored one, `SORRY`, or a new one from the model.
@@ -201,7 +200,7 @@ impl Satchel {
             // An unsent reply is sent again on the next `inbox`.
             let sent = self.send_text(space_id, &message.event_id, &text).await;
             if sent.is_ok() || last_try {
-                self.db.mark_sent(&message.event_id)?;
+                self.mark_sent(&message.event_id)?;
             }
             sent?;
         }
@@ -244,9 +243,9 @@ impl Satchel {
         };
 
         for earlier in earlier {
-            self.db.mark_sent(&earlier.event_id)?;
+            self.mark_sent(&earlier.event_id)?;
         }
-        self.db.save_agent_message(&message.event_id, &text)?;
+        self.save_agent_message(&message.event_id, &text)?;
         Ok(text)
     }
 
@@ -255,7 +254,7 @@ impl Satchel {
         burst: &[UnansweredMessage],
         message: &UnansweredMessage,
     ) -> Result<String> {
-        let chat = self.db.chat(None, Some(message.turn()))?;
+        let chat = self.chat(None, Some(message.turn()))?;
         if chat.len() == burst.len() {
             return Ok(INTRO.to_string());
         }
@@ -283,7 +282,7 @@ impl Satchel {
     }
 
     fn page_link(&self, username: &str) -> Result<String> {
-        let token = self.db.new_token(Token::SignIn)?;
+        let token = self.new_token(Token::SignIn)?;
         Ok(format!("https://{username}.{PAGE_DOMAIN}/?token={token}"))
     }
 
@@ -296,12 +295,12 @@ impl Satchel {
         message: &UnansweredMessage,
         username: &str,
     ) -> Result<String> {
-        let summary = self.db.summary()?;
+        let summary = self.summary()?;
         let through = summary.as_ref().map(|summary| summary.through);
-        let chat = self.db.chat(through, Some(message.turn()))?;
+        let chat = self.chat(through, Some(message.turn()))?;
         let zone = self.time_zone()?.unwrap_or(TimeZone::UTC);
         let mut context = Self::context(
-            &self.db.settings()?,
+            &self.settings()?,
             summary.as_ref(),
             &chat,
             &self.prompt_context()?,
@@ -581,7 +580,7 @@ impl Satchel {
                 // the newest texts, as in "is this legit? <link>" and then "ok save it". Gemma
                 // once saved a file name the user typed as a website.
                 let mut links_before_burst = Vec::new();
-                for row in self.db.recent_user_texts(burst[0].id)? {
+                for row in self.recent_user_texts(burst[0].id)? {
                     if row.id < burst[0].id {
                         for link in Link::find_all(&row.content) {
                             links_before_burst.push(link.url);
@@ -592,8 +591,7 @@ impl Satchel {
                     let Some(link) = Link::find_all(url).pop() else {
                         return Ok(ToolResult::Error(format!("{url} is not a URL")));
                     };
-                    if !self.db.is_saved(link.url.as_str())?
-                        && !links_before_burst.contains(&link.url)
+                    if !self.is_saved(link.url.as_str())? && !links_before_burst.contains(&link.url)
                     {
                         return Ok(ToolResult::Error(format!(
                             "{url} cannot be saved: it is not saved, and the user did not send it before these messages."
@@ -611,7 +609,7 @@ impl Satchel {
             ToolCall::Remind(remind) => self.remind(remind, message.id),
             ToolCall::Search(search) => self.search(search, burst[0].turn()).await,
             ToolCall::Cancel { id } => self.cancel(*id),
-            ToolCall::Settings { key, value } => self.settings(key, value),
+            ToolCall::Settings { key, value } => self.apply_setting(key, value),
             ToolCall::PageLink {} => Ok(ToolResult::Done(PAGE_LINK_ADDED.to_string())),
         }
     }
@@ -647,7 +645,7 @@ impl Satchel {
                 format!("remove the setting {key}")
             }
             ToolCall::Settings { key, value } => format!("set {key} to \"{value}\""),
-            ToolCall::Cancel { id } => match self.db.reminder(*id)? {
+            ToolCall::Cancel { id } => match self.reminder(*id)? {
                 Some(reminder) => format!("cancel the reminder \"{}\"", reminder.content),
                 None => return Ok(None),
             },
@@ -680,7 +678,7 @@ impl Satchel {
             return Ok(false);
         };
         let url = link.url.to_string();
-        Ok(user_urls.contains(&url) || self.db.is_saved(&url)?)
+        Ok(user_urls.contains(&url) || self.is_saved(&url)?)
     }
 
     async fn finish(
@@ -741,8 +739,7 @@ impl Satchel {
                     .agent
                     .embed(Agent::SAVED_ITEM, user_context, None)
                     .await?;
-                self.db
-                    .upsert_saved(message_id, &Media::note(user_context), None, Some(vector))?;
+                self.upsert_saved(message_id, &Media::note(user_context), None, Some(vector))?;
                 save_result.push(format!("- note: {user_context}"));
             }
         } else {
@@ -760,8 +757,7 @@ impl Satchel {
                     )
                     .await?;
                 save_result.push(format!("- {url}: {}", media.text));
-                self.db
-                    .upsert_saved(message_id, &media, user_context, Some(vector))?;
+                self.upsert_saved(message_id, &media, user_context, Some(vector))?;
             }
         }
 
@@ -778,8 +774,7 @@ impl Satchel {
         let saved_zone = self.time_zone()?;
         let now = Timestamp::now().as_second();
         if let (Some(zone), None) = (&remind.at_zone, &saved_zone) {
-            self.db
-                .change_setting(&SettingChange::TimeZone(zone.clone()), now)?;
+            self.change_setting(&SettingChange::TimeZone(zone.clone()), now)?;
             // The "Now:" line was in UTC. A date such as "tomorrow" worked out from it is right
             // when the date in the user's zone is the same.
             let utc_date = Timestamp::now().to_zoned_datetime(TimeZone::UTC).date();
@@ -801,12 +796,11 @@ impl Satchel {
         let id = match remind.id {
             Some(id) => id,
             None => {
-                self.db
-                    .upsert_saved(message_id, &Media::note(&remind.note), None, None)?
+                self.upsert_saved(message_id, &Media::note(&remind.note), None, None)?
                     .id
             }
         };
-        let reply = match self.db.reminder(id)? {
+        let reply = match self.reminder(id)? {
             Some(old) => {
                 let zone = remind
                     .at_zone
@@ -826,12 +820,12 @@ impl Satchel {
             None => "ok".to_string(),
         };
 
-        self.db.set_reminder(id, Some(&remind.schedule))?;
+        self.set_reminder(id, Some(&remind.schedule))?;
         Ok(ToolResult::Done(reply))
     }
 
     fn time_zone(&self) -> Result<Option<TimeZone>> {
-        let Some(name) = self.db.setting("time_zone")? else {
+        let Some(name) = self.setting("time_zone")? else {
             return Ok(None);
         };
         Ok(Some(
@@ -840,23 +834,22 @@ impl Satchel {
     }
 
     fn cancel(&self, id: i64) -> Result<ToolResult> {
-        let Some(reminder) = self.db.reminder(id)? else {
+        let Some(reminder) = self.reminder(id)? else {
             return Ok(ToolResult::Error(NOT_PENDING.to_string()));
         };
-        self.db.set_reminder(id, None)?;
+        self.set_reminder(id, None)?;
         Ok(ToolResult::Done(format!(
             "ok, canceled the \"{}\" reminder. Tell the user.",
             reminder.content
         )))
     }
 
-    fn settings(&self, key: &str, value: &str) -> Result<ToolResult> {
+    fn apply_setting(&self, key: &str, value: &str) -> Result<ToolResult> {
         let change = match SettingChange::parse(key, value) {
             Ok(change) => change,
             Err(error) => return Ok(ToolResult::Error(error)),
         };
-        self.db
-            .change_setting(&change, Timestamp::now().as_second())?;
+        self.change_setting(&change, Timestamp::now().as_second())?;
         let reply = match &change {
             SettingChange::TimeZone(zone) => format!("ok. {}", Self::now_line(Some(zone))?),
             SettingChange::Set { .. } => "ok".to_string(),
@@ -938,10 +931,9 @@ impl Satchel {
     /// When the summary and the chat after it pass `COMPACT_AT_TOKENS`, moves the oldest turns
     /// into the summary. The newest `KEEP_RECENT` messages stay. Otherwise it does nothing.
     async fn compact(&self) -> Result<()> {
-        let summary = self.db.summary()?;
-        let chat_after_summary = self
-            .db
-            .chat(summary.as_ref().map(|summary| summary.through), None)?;
+        let summary = self.summary()?;
+        let chat_after_summary =
+            self.chat(summary.as_ref().map(|summary| summary.through), None)?;
 
         // Size: about 4 characters a token.
         let mut chars = summary
@@ -978,7 +970,7 @@ impl Satchel {
             summary
                 .as_ref()
                 .map_or("(none)", |summary| summary.text.as_str()),
-            Self::settings_text(&self.db.settings()?, &zone)?,
+            Self::settings_text(&self.settings()?, &zone)?,
             transcript.join("\n")
         );
         let mut context = vec![
@@ -1028,10 +1020,7 @@ impl Satchel {
                 Err(error) => console_error!("compaction fact {}: {error}", fact.key),
             }
         }
-        if !self
-            .db
-            .save_compaction(&messages_before_compaction, &new_summary, &facts)?
-        {
+        if !self.save_compaction(&messages_before_compaction, &new_summary, &facts)? {
             console_error!("a reset deleted the chat during compaction");
         }
         Ok(())
@@ -1078,10 +1067,7 @@ impl Satchel {
     ) -> Result<Vec<String>> {
         let Some(query) = query else {
             let mut lines = Vec::new();
-            for row in self
-                .db
-                .chat_matches(None, after, before, before_turn, CHAT_HITS)?
-            {
+            for row in self.chat_matches(None, after, before, before_turn, CHAT_HITS)? {
                 lines.push(Self::transcript_line(&row, zone, Some(SNIPPET))?);
             }
             return Ok(lines);
@@ -1091,10 +1077,7 @@ impl Satchel {
         // nothing.
         let mut candidates = Vec::new();
         let mut seen = HashSet::new();
-        for row in self
-            .db
-            .chat_matches(Some(query), after, before, before_turn, CHAT_MATCHES)?
-        {
+        for row in self.chat_matches(Some(query), after, before, before_turn, CHAT_MATCHES)? {
             let one_line = row.content.split_whitespace().collect::<Vec<_>>().join(" ");
             if !seen.insert(one_line.to_lowercase()) {
                 continue;
@@ -1166,7 +1149,7 @@ impl Satchel {
                 continue;
             }
             shown_turns.push(hit.turn);
-            for mut row in self.db.turn_messages(hit.turn)? {
+            for mut row in self.turn_messages(hit.turn)? {
                 if row.id == hit.id {
                     row.content = passages[passage].clone();
                     lines.push(Self::transcript_line(&row, zone, None)?);
@@ -1188,7 +1171,7 @@ impl Satchel {
         before: Option<i64>,
         zone: &TimeZone,
     ) -> Result<Vec<String>> {
-        let mut rows = self.db.searchable(after, before)?;
+        let mut rows = self.searchable(after, before)?;
         if rows.is_empty() {
             return Ok(Vec::new());
         }
@@ -1359,7 +1342,7 @@ impl Satchel {
     fn prompt_context(&self) -> Result<String> {
         let time_zone = self.time_zone()?;
         let mut text = Self::now_line(time_zone.as_ref())?;
-        let reminders = self.db.reminders()?;
+        let reminders = self.reminders()?;
         if !reminders.is_empty() {
             let zone = time_zone.unwrap_or(TimeZone::UTC);
             text.push_str("\nPending reminders:");
