@@ -17,7 +17,7 @@ use worker::{console_error, Env, Result, SqlStorage};
 
 const SYSTEM_PROMPT: &str = include_str!("prompts/system_prompt.md");
 const COMPACT_PROMPT: &str = include_str!("prompts/compact.md");
-const COMPACT_AT_TOKENS: usize = 4_000;
+const COMPACT_AT_TOKENS: usize = 20_000;
 const SUMMARY_MAX_CHARS: usize = 2_400;
 const KEEP_RECENT: usize = 10;
 
@@ -895,15 +895,20 @@ impl Harness {
             about_user.push_str(&format!("\n\n# Earlier in this chat\n\n{}", summary.text));
         }
         let system_prompt = json!([
-            { "type": "text", "text": SYSTEM_PROMPT, "cache_control": { "type": "ephemeral" } },
+            { "type": "text", "text": SYSTEM_PROMPT, "cache_control": { "type": "ephemeral", "ttl": "1h" } },
             { "type": "text", "text": about_user },
         ]);
         let mut context = vec![json!({ "role": "system", "content": system_prompt })];
-        for row in chat {
-            let content = if row.content.is_empty() {
+        for (i, row) in chat.iter().enumerate() {
+            let text = if row.content.is_empty() {
                 TAPBACK
             } else {
                 row.content.as_str()
+            };
+            let content = if i + 1 == chat.len() {
+                json!([{ "type": "text", "text": text, "cache_control": { "type": "ephemeral", "ttl": "1h" } }])
+            } else {
+                json!(text)
             };
             context.push(json!({ "role": row.role, "content": content }));
         }

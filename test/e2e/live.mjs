@@ -89,7 +89,7 @@ const BURIED = "oh and my sister said the place we liked in tahoe was called the
 const ramble = (n) => {
   const sentences = RAMBLE.slice(n).concat(RAMBLE.slice(0, n)).slice(1);
   if (n === 1) sentences.splice(9, 0, BURIED);
-  return sentences.join(". ");
+  return Array(5).fill(sentences.join(". ")).join(". ");
 };
 
 // A case is [name, message, expected kind, needle, after]. Names are unique across scenarios.
