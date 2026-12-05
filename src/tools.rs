@@ -1,4 +1,4 @@
-use crate::db::Schedule;
+use crate::durobj::db::Schedule;
 use jiff::{civil::DateTime, tz::TimeZone, SignedDuration, Span, Timestamp};
 use serde::Deserialize;
 use serde_json::{json, Value};

@@ -1,5 +1,5 @@
 use crate::agent::Agent;
-use crate::db::{Db, SettingChange, Token};
+use crate::durobj::db::{Db, SettingChange, Token};
 use crate::linq::{InboundMessage, LinqClient};
 use crate::usernames::Usernames;
 use jiff::Timestamp;
@@ -10,6 +10,7 @@ use worker::{
     Result, State,
 };
 
+pub mod db;
 mod harness;
 
 const EVENT_ID_HEADER: &str = "x-event-id";
