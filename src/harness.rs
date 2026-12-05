@@ -4,7 +4,7 @@ use crate::db::{
 };
 use crate::linq::{LinqClient, Part};
 use crate::media::{Kind, Link, Media};
-use crate::page::{Viewers, PAGE_DOMAIN};
+use crate::page::{Connections, PAGE_DOMAIN};
 use crate::tools::{Remind, Search, Tapback, ToolCall, ToolResult};
 use crate::user::Usernames;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
@@ -94,18 +94,23 @@ pub struct Harness {
     linq: LinqClient,
     env: Env,
     pub usernames: Usernames,
-    pub viewers: Viewers,
+    pub connections: Connections,
 }
 
 impl Harness {
-    pub fn new(sql: SqlStorage, env: &Env, usernames: Usernames, viewers: Viewers) -> Result<Self> {
+    pub fn new(
+        sql: SqlStorage,
+        env: &Env,
+        usernames: Usernames,
+        connections: Connections,
+    ) -> Result<Self> {
         Ok(Self {
             db: Db::open(sql)?,
             agent: Agent::from_env(env)?,
             linq: LinqClient::from_env(env)?,
             env: env.clone(),
             usernames,
-            viewers,
+            connections,
         })
     }
 
@@ -140,7 +145,7 @@ impl Harness {
             self.db.save_user_message(&event_id, &content)?;
             let next = reminder.next_fire(&zone)?;
             let row = self.db.set_reminder(reminder.id, next.as_ref())?;
-            self.viewers.send(&row);
+            self.connections.send(&row);
         }
 
         Ok(())
@@ -228,7 +233,6 @@ impl Harness {
         Ok(burst_due_at)
     }
 
-    /// Typing dots are a nicety. A failure does not stop the reply.
     async fn show_typing(&self, space_id: &str, on: bool) {
         if let Err(error) = self.linq.typing(space_id, on).await {
             console_error!("typing failed: {error}");
@@ -765,7 +769,7 @@ impl Harness {
                     None,
                     Some(vector),
                 )?;
-                self.viewers.send(&row);
+                self.connections.send(&row);
                 save_result.push(format!("- note: {user_context}"));
             }
         } else {
@@ -786,7 +790,7 @@ impl Harness {
                 let row = self
                     .db
                     .upsert_saved(message_id, &media, user_context, Some(vector))?;
-                self.viewers.send(&row);
+                self.connections.send(&row);
             }
         }
 
@@ -851,7 +855,7 @@ impl Harness {
         };
 
         let row = self.db.set_reminder(id, Some(&remind.schedule))?;
-        self.viewers.send(&row);
+        self.connections.send(&row);
         Ok(ToolResult::Done(reply))
     }
 
@@ -869,7 +873,7 @@ impl Harness {
             return Ok(ToolResult::Error(NOT_PENDING.to_string()));
         };
         let row = self.db.set_reminder(id, None)?;
-        self.viewers.send(&row);
+        self.connections.send(&row);
         Ok(ToolResult::Done(format!(
             "ok, canceled the \"{}\" reminder. Tell the user.",
             reminder.content
@@ -882,7 +886,7 @@ impl Harness {
         self.db
             .change_setting(change, Timestamp::now().as_second())?;
         if change.key() == "page" {
-            self.viewers.close_all();
+            self.connections.close_all();
         }
         Ok(())
     }
@@ -1071,7 +1075,7 @@ impl Harness {
             console_error!("a reset deleted the chat during compaction");
         }
         if facts.iter().any(|fact| fact.key() == "page") {
-            self.viewers.close_all();
+            self.connections.close_all();
         }
         Ok(())
     }

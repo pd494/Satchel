@@ -1,6 +1,6 @@
 use crate::db::{Db, SettingChange, Token};
 use crate::harness::Harness;
-use crate::page::Viewers;
+use crate::page::Connections;
 use serde::Deserialize;
 use serde_json::json;
 use worker::{
@@ -138,7 +138,7 @@ impl User {
             self.harness.usernames.release().await?;
             self.storage.delete_all().await?;
             Db::open(self.storage.sql())?;
-            self.harness.viewers.close_all();
+            self.harness.connections.close_all();
         }
 
         let wait = self.harness.receive(&event_id, &text)?;
@@ -188,14 +188,16 @@ impl User {
         Self::json(json!({ "public": visibility.public }))
     }
 
-    fn live(&self, req: &Request) -> Result<Response> {
+    fn items(&self, req: &Request) -> Result<Response> {
         if !self.can_view(req)? {
             return Response::error("This page is private.", 401);
         }
         if req.headers().get("upgrade")?.as_deref() != Some("websocket") {
             return Response::error("expected a WebSocket", 426);
         }
-        self.harness.viewers.accept(&self.harness.db.page_items()?)
+        self.harness
+            .connections
+            .accept(&self.harness.db.page_items()?)
     }
 
     fn image(&self, req: &Request, id: &str) -> Result<Response> {
@@ -244,7 +246,7 @@ impl DurableObject for User {
             user_do_id: state.id().to_string(),
         };
         let storage = state.storage();
-        let harness = Harness::new(storage.sql(), &env, usernames, Viewers::new(state))
+        let harness = Harness::new(storage.sql(), &env, usernames, Connections::new(state))
             .expect("harness setup");
         Self { storage, harness }
     }
@@ -259,7 +261,7 @@ impl DurableObject for User {
         match (req.method(), path.as_str()) {
             (Method::Post, "/") => self.receive_text(req).await,
             (Method::Get, "/api/page") => self.page(&req),
-            (Method::Get, "/api/live") => self.live(&req),
+            (Method::Get, "/api/items") => self.items(&req),
             (Method::Post, "/api/sign-in") => self.sign_in(req).await,
             (Method::Post, "/api/visibility") => self.set_visibility(req).await,
             _ => Response::error("not found", 404),

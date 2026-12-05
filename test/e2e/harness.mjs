@@ -151,7 +151,7 @@ export function live(name, cookie) {
   };
   if (cookie) headers.cookie = cookie;
   return new Promise((resolve, reject) => {
-    const req = request({ host: "127.0.0.1", port: WORKER_PORT, path: "/api/live", headers });
+    const req = request({ host: "127.0.0.1", port: WORKER_PORT, path: "/api/items", headers });
     req.on("response", (res) => {
       res.resume();
       resolve({ status: res.statusCode, messages: [], closed: true, close() {} });

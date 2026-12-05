@@ -15,11 +15,11 @@ const MAX_BODY_BYTES: usize = 1_024;
 pub struct Page;
 
 /// The open sockets of a user's page, in the browser and the desktop app.
-pub struct Viewers {
+pub struct Connections {
     state: State,
 }
 
-impl Viewers {
+impl Connections {
     pub fn new(state: State) -> Self {
         Self { state }
     }
@@ -86,7 +86,7 @@ impl Page {
             return Ok(file.with_headers(headers));
         }
 
-        if req.method() == Method::Post || path == "/api/live" {
+        if req.method() == Method::Post || path == "/api/items" {
             let ip = req.headers().get("cf-connecting-ip")?.unwrap_or_default();
             let limit = env
                 .rate_limiter("PAGE_LIMIT")?
@@ -108,7 +108,7 @@ impl Page {
             Some(origin_url) => origin_url.host_str() == url.host_str(),
             None => false,
         };
-        if (req.method() == Method::Post || path == "/api/live") && !from_page {
+        if (req.method() == Method::Post || path == "/api/items") && !from_page {
             return Response::error("forbidden", 403);
         }
 
