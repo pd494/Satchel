@@ -2,11 +2,11 @@ use crate::agent::Agent;
 use crate::db::{
     Db, Role, Row, Saved, Setting, SettingChange, Summary, Token, Turn, UnansweredMessage,
 };
+use crate::durobj::Usernames;
 use crate::linq::{LinqClient, Part};
 use crate::media::{Kind, Link, Media};
 use crate::page::{Connections, PAGE_DOMAIN};
 use crate::tools::{Remind, Search, Tapback, ToolCall, ToolResult};
-use crate::user::Usernames;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use jiff::{tz::TimeZone, Timestamp};
 use serde::Deserialize;

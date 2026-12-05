@@ -1,5 +1,5 @@
 use crate::db::Saved;
-use crate::user::{Usernames, RESERVED_SUBDOMAINS};
+use crate::durobj::{Usernames, RESERVED_SUBDOMAINS};
 use serde_json::json;
 use worker::{
     Env, Headers, Method, Request, RequestInit, Response, Result, State, Url, WebSocketPair,
