@@ -1,4 +1,4 @@
-use crate::media::{Link, Media};
+use crate::media::{Kind, Link};
 use crate::tools::{ToolCall, ToolResult};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde::{Deserialize, Serialize};
@@ -186,7 +186,7 @@ impl Agent {
         let mut to_read = Vec::new();
         for (i, link) in links.into_iter().enumerate() {
             // A file the user sent is never only a file name.
-            let is_file = Media::parse(link.url.as_str()).is_file();
+            let is_file = Kind::from_url(link.url.as_str()).is_file();
             match output["answers"][format!("link{i}")]["choice"].as_str() {
                 Some("ask") => to_read.push(link),
                 Some("file_name") if !is_file => {}
@@ -213,7 +213,7 @@ impl Agent {
     }
 
     /// The file as a `data:` URL, the way the models take images and video.
-    pub fn data_url(mime: &str, bytes: &[u8]) -> String {
+    fn data_url(mime: &str, bytes: &[u8]) -> String {
         let mut url = format!("data:{mime};base64,");
         BASE64.encode_string(bytes, &mut url);
         url

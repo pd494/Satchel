@@ -8,9 +8,12 @@
     { "pattern": "*.textsatchel.com/*", "zone_name": "textsatchel.com" }
   ],
   "durable_objects": {
-    "bindings": [{ "name": "USER", "class_name": "User" }]
+    "bindings": [{ "name": "SATCHEL", "class_name": "Satchel" }]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["User"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["User"] },
+    { "tag": "v2", "new_sqlite_classes": ["Satchel"], "deleted_classes": ["User"] }
+  ],
   "d1_databases": [
     {
       "binding": "USERNAMES",
@@ -20,7 +23,7 @@
   ],
   "ai": { "binding": "AI" },
   "images": { "binding": "IMAGES" },
-  "observability": { "enabled": true },
+  "observability": { "enabled": true, "traces": { "enabled": true, "head_sampling_rate": 1 } },
   "assets": {
     "directory": "./page/dist",
     "binding": "ASSETS",

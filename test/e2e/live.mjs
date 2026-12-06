@@ -459,7 +459,6 @@ async function reply(start) {
 
 function check(kind, needle, summary) {
   const text = summary.text;
-  // Harness::finish strips tags. A tag here means it did not.
   if (/<\/?[a-z][\w-]*[\s>/]/i.test(text)) return "sent an HTML tag";
   const sentFile = summary.files.length + summary.voices.length > 0;
   if (kind === "tapback") {
