@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 use worker::{
     console_error, durable_object, DurableObject, Env, Error, Method, Request, Response, Result,
-    SqlStorage, SqlStorageValue, State,
+    SqlStorage, SqlStorageValue, State, WebSocket, WebSocketIncomingMessage, WebSocketPair,
 };
 
 mod context;
@@ -51,9 +51,14 @@ impl DurableObject for Satchel {
     }
 
     async fn fetch(&self, req: Request) -> Result<Response> {
-        match (req.method(), req.path().as_str()) {
+        let path = req.path();
+        match (req.method(), path.as_str()) {
+            (Method::Get, image) if image.starts_with("/api/images/") => {
+                self.image(&req, &image["/api/images/".len()..])
+            }
             (Method::Post, "/") => self.receive_text(req).await,
             (Method::Get, "/api/page") => self.page(&req),
+            (Method::Get, "/api/items") => self.items(&req),
             (Method::Post, "/api/sign-in") => self.sign_in(req).await,
             (Method::Post, "/api/visibility") => self.set_visibility(req).await,
             _ => Response::error("not found", 404),
@@ -70,6 +75,28 @@ impl DurableObject for Satchel {
             storage.set_alarm(wait).await?;
         }
         Response::ok("ok")
+    }
+
+    async fn websocket_message(
+        &self,
+        socket: WebSocket,
+        _message: WebSocketIncomingMessage,
+    ) -> Result<()> {
+        socket.close(Some(1003), Some("the page only listens"))
+    }
+
+    async fn websocket_close(
+        &self,
+        _socket: WebSocket,
+        _code: usize,
+        _reason: String,
+        _was_clean: bool,
+    ) -> Result<()> {
+        Ok(())
+    }
+
+    async fn websocket_error(&self, _socket: WebSocket, _error: Error) -> Result<()> {
+        Ok(())
     }
 }
 
@@ -99,6 +126,7 @@ impl Satchel {
             for create in SCHEMA {
                 storage.sql().exec(create, None)?;
             }
+            self.close_connections();
         }
 
         self.save_user_message(&event_id, &text)?;
@@ -113,7 +141,7 @@ impl Satchel {
     }
 
     fn page(&self, req: &Request) -> Result<Response> {
-        let public = self.setting("page")?.as_deref() == Some("public");
+        let public = self.page_is_public()?;
         let signed_in = self.signed_in(req)?;
         Self::json(json!({ "public": public, "signed_in": signed_in }))
     }
@@ -159,22 +187,91 @@ impl Satchel {
         Self::json(json!({ "public": visibility.public }))
     }
 
+    fn items(&self, req: &Request) -> Result<Response> {
+        if !self.can_view(req)? {
+            return Response::error("This page is private.", 401);
+        }
+        let upgrade = req.headers().get("upgrade")?;
+        if !upgrade.is_some_and(|upgrade| upgrade.eq_ignore_ascii_case("websocket")) {
+            return Response::error("expected a WebSocket", 426);
+        }
+        let items = self.page_items()?;
+        let pair = WebSocketPair::new()?;
+        self.state.accept_web_socket(&pair.server);
+        if let Some(session) = Self::session(req)? {
+            pair.server.serialize_attachment(session)?;
+        }
+        pair.server.send(&json!({ "items": items }))?;
+        Response::from_websocket(pair.client)
+    }
+
+    fn image(&self, req: &Request, id: &str) -> Result<Response> {
+        if !self.can_view(req)? {
+            return Response::error("This page is private.", 401);
+        }
+        let Ok(id) = id.parse::<i64>() else {
+            return Response::error("not found", 404);
+        };
+        let Some(jpeg) = self.saved_image(id)? else {
+            return Response::error("not found", 404);
+        };
+        let mut response = Response::from_bytes(jpeg)?;
+        response.headers_mut().set("content-type", "image/jpeg")?;
+        response.headers_mut().set("cache-control", "no-store")?;
+        Ok(response)
+    }
+
+    fn send_to_connections(&self, mut row: Saved) {
+        let message = if row.due_at.is_some() || row.vector.is_some() {
+            if let Some(description) = &mut row.description {
+                *description = description.chars().take(PAGE_DESCRIPTION_CHARS).collect();
+            }
+            json!({ "item": row })
+        } else {
+            json!({ "removed": row.id })
+        };
+        let public = self.page_is_public().unwrap_or(false);
+        for socket in self.state.get_websockets() {
+            let session: Option<String> = socket.deserialize_attachment().unwrap_or(None);
+            let signed_in = match session {
+                Some(session) => self.has_session(&session).unwrap_or(false),
+                None => false,
+            };
+            if public || signed_in {
+                let _ = socket.send(&message);
+            } else {
+                let _ = socket.close(Some(1000), Some("access changed"));
+            }
+        }
+    }
+
+    fn close_connections(&self) {
+        for socket in self.state.get_websockets() {
+            let _ = socket.close(Some(1000), Some("access changed"));
+        }
+    }
+
+    fn can_view(&self, req: &Request) -> Result<bool> {
+        Ok(self.page_is_public()? || self.signed_in(req)?)
+    }
+
     fn signed_in(&self, req: &Request) -> Result<bool> {
+        match Self::session(req)? {
+            Some(session) => self.has_session(&session),
+            None => Ok(false),
+        }
+    }
+
+    fn session(req: &Request) -> Result<Option<String>> {
         let Some(cookies) = req.headers().get("cookie")? else {
-            return Ok(false);
+            return Ok(None);
         };
         for cookie in cookies.split(';') {
             if let Some(session) = cookie.trim().strip_prefix(&format!("{SESSION_COOKIE}=")) {
-                let select_query = "SELECT expires_at FROM sessions \
-                    WHERE token_hash = ? AND expires_at > unixepoch()";
-                let found: Vec<serde_json::Value> = self
-                    .sql
-                    .exec(select_query, Some(vec![Self::hash(session).into()]))?
-                    .to_array()?;
-                return Ok(!found.is_empty());
+                return Ok(Some(session.to_string()));
             }
         }
-        Ok(false)
+        Ok(None)
     }
 
     fn json(body: serde_json::Value) -> Result<Response> {
@@ -216,7 +313,11 @@ const SPACE_ID_KEY: &str = "space_id";
 
 const SESSION_COOKIE: &str = "__Host-session";
 
+const PAGE_SIZE: i64 = 200;
+
 const MAX_IMAGE_BYTES: usize = 1_000_000;
+
+pub const PAGE_DESCRIPTION_CHARS: usize = 500;
 
 const SYSTEM_PROMPT: &str = include_str!("../prompts/system_prompt.md");
 
@@ -236,7 +337,7 @@ const REMINDER_EVENT_PREFIX: &str = "reminder:";
 const REMINDER_DUE: &str = "Reminder due: ";
 
 /// Seconds Satchel waits after a text for more texts. Texts sent together then get one reply.
-const DEBOUNCE: i64 = 2;
+const DEBOUNCE: i64 = 1;
 
 /// The most model calls in one reply. It stops a model that keeps calling tools.
 const MAX_STEPS: usize = 6;
