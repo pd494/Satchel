@@ -111,7 +111,6 @@ impl Satchel {
         Ok(burst_due_at)
     }
 
-    /// Typing dots are a nicety. A failure does not stop the reply.
     pub(super) async fn show_typing(&self, space_id: &str, on: bool) {
         if let Err(error) = self.linq.typing(space_id, on).await {
             console_error!("typing failed: {error}");
