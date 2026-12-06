@@ -50,7 +50,7 @@ impl Api {
             LinqRequestOutcome::BadSignature => return Response::error("bad signature", 401),
             LinqRequestOutcome::TooLarge => return Response::error("payload too large", 413),
         };
-        Satchel::send(env, &message).await?;
+        Satchel::forward(env, &message).await?;
         Response::ok("ok")
     }
 

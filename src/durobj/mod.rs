@@ -485,8 +485,8 @@ struct Visibility {
 impl Satchel {
     pub const BINDING: &str = "SATCHEL";
 
-    /// Hands one inbound text to the sender's Durable Object, which replies from its alarm.
-    pub async fn send(env: &Env, message: &InboundMessage) -> Result<()> {
+    /// Forwards one inbound text to the sender's Durable Object, which replies from its alarm.
+    pub async fn forward(env: &Env, message: &InboundMessage) -> Result<()> {
         let stub = env
             .durable_object(Self::BINDING)?
             .get_by_name(&message.sender_id)?;
