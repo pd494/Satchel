@@ -220,7 +220,7 @@ impl Satchel {
         // Each due reminder becomes a user message that the model answers.
         let zone = self.time_zone()?.unwrap_or(TimeZone::UTC);
         let now = Timestamp::now().as_second();
-        let due_query = format!("{REMINDERS} AND r.due_at <= ? ORDER BY r.due_at");
+        let due_query = format!("{SELECT_REMINDERS} AND r.due_at <= ? ORDER BY r.due_at");
         let due: Vec<Reminder> = self
             .sql
             .exec(&due_query, Some(vec![now.into()]))?
@@ -696,12 +696,11 @@ impl Satchel {
                 // model saves only a link that is saved, or one from the user text just before
                 // the newest texts, as in "is this legit? <link>" and then "ok save it". Gemma
                 // once saved a file name the user typed as a website.
-                let previous_query = format!(
-                    "{ROW} WHERE chat.role = 'user' AND chat.id < ? ORDER BY chat.id DESC LIMIT 1"
-                );
+                let previous_query = "SELECT * FROM chat WHERE role = 'user' AND id < ? \
+                    ORDER BY id DESC LIMIT 1";
                 let previous_text: Vec<Row> = self
                     .sql
-                    .exec(&previous_query, Some(vec![burst[0].id.into()]))?
+                    .exec(previous_query, Some(vec![burst[0].id.into()]))?
                     .to_array()?;
                 let mut links_before_burst = HashSet::new();
                 for row in previous_text {
@@ -910,7 +909,7 @@ impl Satchel {
     fn prompt_context(&self) -> Result<String> {
         let time_zone = self.time_zone()?;
         let mut text = Self::now_line(time_zone.as_ref())?;
-        let reminders_query = format!("{REMINDERS} ORDER BY r.due_at");
+        let reminders_query = format!("{SELECT_REMINDERS} ORDER BY r.due_at");
         let reminders: Vec<Reminder> = self.sql.exec(&reminders_query, None)?.to_array()?;
         if !reminders.is_empty() {
             let zone = time_zone.unwrap_or(TimeZone::UTC);
@@ -1228,11 +1227,11 @@ impl Satchel {
         // A reset during the model call deleted the chat. Then nothing is written.
         let first = &messages_before_compaction[0];
         let last = &messages_before_compaction[messages_before_compaction.len() - 1];
-        let select_query = format!("{ROW} WHERE id = ? AND created_at = ?");
+        let select_query = "SELECT * FROM chat WHERE id = ? AND created_at = ?";
         let still_there: Vec<Row> = self
             .sql
             .exec(
-                &select_query,
+                select_query,
                 Some(vec![last.id.into(), last.created_at.into()]),
             )?
             .to_array()?;
@@ -1381,10 +1380,10 @@ impl Satchel {
                 continue;
             }
             shown_turns.push(hit.turn);
-            let turn_query = format!("{ROW} WHERE turn = ? ORDER BY id");
+            let turn_query = "SELECT * FROM chat WHERE turn = ? ORDER BY id";
             let whole_turn: Vec<Row> = self
                 .sql
-                .exec(&turn_query, Some(vec![hit.turn.0.into()]))?
+                .exec(turn_query, Some(vec![hit.turn.0.into()]))?
                 .to_array()?;
             for mut row in whole_turn {
                 if row.id == hit.id {
@@ -1408,14 +1407,13 @@ impl Satchel {
         before: Option<i64>,
         zone: &TimeZone,
     ) -> Result<Vec<String>> {
-        let select_query = format!(
-            "SELECT {SAVED} FROM saved WHERE vector IS NOT NULL AND description IS NOT NULL \
+        let select_query = "SELECT id, media, content, description, created_at, vector FROM saved \
+            WHERE vector IS NOT NULL AND description IS NOT NULL \
             AND (?1 IS NULL OR created_at >= ?1) AND (?2 IS NULL OR created_at < ?2) \
-            ORDER BY created_at DESC, id DESC"
-        );
+            ORDER BY created_at DESC, id DESC";
         let mut rows: Vec<Saved> = self
             .sql
-            .exec(&select_query, Some(vec![after.into(), before.into()]))?
+            .exec(select_query, Some(vec![after.into(), before.into()]))?
             .to_array()?;
         if rows.is_empty() {
             return Ok(Vec::new());
@@ -1624,7 +1622,7 @@ impl Satchel {
 
     /// Returns the pending reminder `id`, if there is one.
     fn reminder(&self, id: i64) -> Result<Option<Reminder>> {
-        let select_query = format!("{REMINDERS} AND r.id = ?");
+        let select_query = format!("{SELECT_REMINDERS} AND r.id = ?");
         let mut rows: Vec<Reminder> = self
             .sql
             .exec(&select_query, Some(vec![id.into()]))?
@@ -1712,15 +1710,13 @@ impl Satchel {
     /// Returns the messages in the turns after `after`, up to and including `up_to`, oldest
     /// first. `None` leaves that side open.
     fn chat(&self, after: Option<Turn>, up_to: Option<Turn>) -> Result<Vec<Row>> {
-        let select_query = format!(
-            "{ROW} WHERE (?1 IS NULL OR turn > ?1) \
-            AND (?2 IS NULL OR turn <= ?2) ORDER BY turn, id"
-        );
+        let select_query = "SELECT * FROM chat WHERE (?1 IS NULL OR turn > ?1) \
+            AND (?2 IS NULL OR turn <= ?2) ORDER BY turn, id";
         let values = vec![
             after.map(|turn| turn.0).into(),
             up_to.map(|turn| turn.0).into(),
         ];
-        self.sql.exec(&select_query, Some(values))?.to_array()
+        self.sql.exec(select_query, Some(values))?.to_array()
     }
 
     /// Past messages in the turns before `before_turn`, between `after` and
@@ -1750,10 +1746,10 @@ impl Satchel {
         let filter = "turn < ?1 AND (?2 IS NULL OR created_at >= ?2) \
             AND (?3 IS NULL OR created_at < ?3)";
         let select_query = if words.is_empty() {
-            format!("{ROW} WHERE {filter} ORDER BY id DESC LIMIT {limit}")
+            format!("SELECT * FROM chat WHERE {filter} ORDER BY id DESC LIMIT {limit}")
         } else {
             format!(
-                "{ROW} JOIN messages_fts AS f ON f.rowid = chat.id \
+                "SELECT chat.* FROM chat JOIN messages_fts AS f ON f.rowid = chat.id \
                 WHERE {filter} AND messages_fts MATCH ?4 ORDER BY f.rank LIMIT {limit}"
             )
         };
@@ -1780,7 +1776,7 @@ impl Satchel {
         context: Option<&str>,
         vector: Option<Vec<u8>>,
     ) -> Result<Saved> {
-        let insert_query = format!(
+        let insert_query =
             "INSERT INTO saved (message_id, media, content, title, context, description, vector, \
             image) VALUES (?, ?, ?, ?, ?, ?, ?, ?) \
             ON CONFLICT (content) DO UPDATE SET message_id = excluded.message_id, \
@@ -1789,8 +1785,7 @@ impl Satchel {
             description = COALESCE(excluded.description, description), \
             vector = COALESCE(excluded.vector, vector), \
             image = COALESCE(excluded.image, image) \
-            RETURNING {SAVED}"
-        );
+            RETURNING *";
         let image = match &item.image_or_video {
             Some((mime, jpeg)) if mime == "image/jpeg" && jpeg.len() <= MAX_IMAGE_BYTES => {
                 Some(jpeg.clone())
@@ -1799,7 +1794,7 @@ impl Satchel {
         };
         self.sql
             .exec(
-                &insert_query,
+                insert_query,
                 Some(vec![
                     message_id.into(),
                     item.kind.get_type().into(),

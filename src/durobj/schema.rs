@@ -71,9 +71,6 @@ CREATE VIEW IF NOT EXISTS chat AS
     FROM messages AS m LEFT JOIN messages AS u ON u.event_id = m.reply_to;
 "#;
 
-pub const ROW: &str =
-    "SELECT chat.id, chat.turn, chat.role, chat.content, chat.created_at FROM chat";
-
 /// A user text and the reply to it share one turn: the id of the text.
 #[derive(Clone, Copy, Deserialize, PartialEq, PartialOrd)]
 #[serde(transparent)]
@@ -144,8 +141,6 @@ CREATE TABLE IF NOT EXISTS saved (
 CREATE INDEX IF NOT EXISTS saved_due ON saved (due_at) WHERE due_at IS NOT NULL;
 "#;
 
-pub const SAVED: &str = "id, media, content, description, created_at, vector";
-
 #[derive(Deserialize)]
 pub struct Saved {
     pub id: i64,
@@ -160,7 +155,7 @@ pub struct Saved {
 }
 
 /// Every pending reminder, with the links and files saved from its message.
-pub const REMINDERS: &str = "SELECT r.id, r.content, r.due_at, r.repeat, r.until_at, \
+pub const SELECT_REMINDERS: &str = "SELECT r.id, r.content, r.due_at, r.repeat, r.until_at, \
     (SELECT group_concat(u.content, char(10)) FROM saved AS u \
     WHERE u.message_id = r.message_id AND u.media != 'note') AS urls \
     FROM saved AS r WHERE r.due_at IS NOT NULL";
