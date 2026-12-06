@@ -24,18 +24,15 @@ const SPACE_ID_HEADER: &str = "x-space-id";
 const SPACE_ID_KEY: &str = "space_id";
 const SESSION_COOKIE: &str = "__Host-session";
 
-/// `messages`: every text the user sent and every reply. `sent` on a user message means it was
-/// answered, by its own reply or a later one.
-///
-/// ```text
-/// +----+-----------+------------------+----------+----------+----------+------+------------+
-/// | id | role      | content          | event_id | reply_to | attempts | sent | created_at |
-/// +----+-----------+------------------+----------+----------+----------+------+------------+
-/// | 1  | user      | "what was that…" | evt_1    | NULL     | 1        | 1    | 1761600000 |
-/// +----+-----------+------------------+----------+----------+----------+------+------------+
-/// | 2  | assistant | "Sunset Lofts…"  | NULL     | evt_1    | 0        | 1    | 1761600002 |
-/// +----+-----------+------------------+----------+----------+----------+------+------------+
-/// ```
+// `messages`: every text the user sent and every reply. `sent` on a user message means it was
+// answered, by its own reply or a later one.
+// +----+-----------+------------------+----------+----------+----------+------+------------+
+// | id | role      | content          | event_id | reply_to | attempts | sent | created_at |
+// +----+-----------+------------------+----------+----------+----------+------+------------+
+// | 1  | user      | "what was that…" | evt_1    | NULL     | 1        | 1    | 1761600000 |
+// +----+-----------+------------------+----------+----------+----------+------+------------+
+// | 2  | assistant | "Sunset Lofts…"  | NULL     | evt_1    | 0        | 1    | 1761600002 |
+// +----+-----------+------------------+----------+----------+----------+------+------------+
 const CREATE_MESSAGES: &str = r#"
 CREATE TABLE IF NOT EXISTS messages (
     id         INTEGER PRIMARY KEY,
@@ -51,32 +48,26 @@ CREATE TABLE IF NOT EXISTS messages (
 ) STRICT;
 "#;
 
-/// `chat`: a view of `messages`. `turn` is the id of the user message a row answers.
-///
-/// ```text
-/// +----+------+-----------+------------------+------------+
-/// | id | turn | role      | content          | created_at |
-/// +----+------+-----------+------------------+------------+
-/// | 1  | 1    | user      | "what was that…" | 1761600000 |
-/// +----+------+-----------+------------------+------------+
-/// | 2  | 1    | assistant | "Sunset Lofts…"  | 1761600002 |
-/// +----+------+-----------+------------------+------------+
-/// ```
+// `chat`: a view of `messages`. `turn` is the id of the user message a row answers.
+// +----+------+-----------+------------------+------------+
+// | id | turn | role      | content          | created_at |
+// +----+------+-----------+------------------+------------+
+// | 1  | 1    | user      | "what was that…" | 1761600000 |
+// +----+------+-----------+------------------+------------+
+// | 2  | 1    | assistant | "Sunset Lofts…"  | 1761600002 |
+// +----+------+-----------+------------------+------------+
 const CREATE_CHAT: &str = r#"
 CREATE VIEW IF NOT EXISTS chat AS
     SELECT m.id, COALESCE(u.id, m.id) AS turn, m.role, m.content, m.created_at
     FROM messages AS m LEFT JOIN messages AS u ON u.event_id = m.reply_to;
 "#;
 
-/// `messages_fts`: the full-text index of `messages.content`, for `chat_matches`.
-///
-/// ```text
-/// +-------+------------------+
-/// | rowid | content          |
-/// +-------+------------------+
-/// | 1     | "what was that…" |
-/// +-------+------------------+
-/// ```
+// `messages_fts`: the full-text index of `messages.content`, for `chat_matches`.
+// +-------+------------------+
+// | rowid | content          |
+// +-------+------------------+
+// | 1     | "what was that…" |
+// +-------+------------------+
 const CREATE_MESSAGES_FTS: &str = r#"
 CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
     content, content = 'messages', content_rowid = 'id', tokenize = 'porter unicode61'
@@ -87,17 +78,14 @@ CREATE TRIGGER IF NOT EXISTS messages_fts_insert AFTER INSERT ON messages BEGIN
 END;
 "#;
 
-/// `saved`: every saved link, file, and note. A row with `due_at` is a pending reminder.
-///
-/// ```text
-/// +----+------------+-------+----------------+----------------+---------------+--------------+--------+--------+------------+------------+--------+----------+
-/// | id | message_id | media | content        | title          | description   | context      | vector | image  | created_at | due_at     | repeat | until_at |
-/// +----+------------+-------+----------------+----------------+---------------+--------------+--------+--------+------------+------------+--------+----------+
-/// | 1  | 1          | link  | "https://sun…" | "Sunset Lofts" | "2br lofts…"  | "for austin" | <blob> | <blob> | 1761600000 | NULL       | NULL   | NULL     |
-/// +----+------------+-------+----------------+----------------+---------------+--------------+--------+--------+------------+------------+--------+----------+
-/// | 2  | 3          | note  | "laundry"      | NULL           | "laundry"     | NULL         | NULL   | NULL   | 1761600100 | 1761686400 | "P1W"  | NULL     |
-/// +----+------------+-------+----------------+----------------+---------------+--------------+--------+--------+------------+------------+--------+----------+
-/// ```
+// `saved`: every saved link, file, and note. A row with `due_at` is a pending reminder.
+// +----+------------+-------+----------------+----------------+---------------+--------------+--------+--------+------------+------------+--------+----------+
+// | id | message_id | media | content        | title          | description   | context      | vector | image  | created_at | due_at     | repeat | until_at |
+// +----+------------+-------+----------------+----------------+---------------+--------------+--------+--------+------------+------------+--------+----------+
+// | 1  | 1          | link  | "https://sun…" | "Sunset Lofts" | "2br lofts…"  | "for austin" | <blob> | <blob> | 1761600000 | NULL       | NULL   | NULL     |
+// +----+------------+-------+----------------+----------------+---------------+--------------+--------+--------+------------+------------+--------+----------+
+// | 2  | 3          | note  | "laundry"      | NULL           | "laundry"     | NULL         | NULL   | NULL   | 1761600100 | 1761686400 | "P1W"  | NULL     |
+// +----+------------+-------+----------------+----------------+---------------+--------------+--------+--------+------------+------------+--------+----------+
 const CREATE_SAVED: &str = r#"
 CREATE TABLE IF NOT EXISTS saved (
     id          INTEGER PRIMARY KEY,
@@ -119,17 +107,14 @@ CREATE TABLE IF NOT EXISTS saved (
 CREATE INDEX IF NOT EXISTS saved_due ON saved (due_at) WHERE due_at IS NOT NULL;
 "#;
 
-/// `settings`: facts and preferences the user stated. said_at dates each one.
-///
-/// ```text
-/// +-----------+-----------------------+------------+
-/// | key       | value                 | said_at    |
-/// +-----------+-----------------------+------------+
-/// | time_zone | "America/Los_Angeles" | 1761600000 |
-/// +-----------+-----------------------+------------+
-/// | page      | "public"              | 1761600200 |
-/// +-----------+-----------------------+------------+
-/// ```
+// `settings`: facts and preferences the user stated. said_at dates each one.
+// +-----------+-----------------------+------------+
+// | key       | value                 | said_at    |
+// +-----------+-----------------------+------------+
+// | time_zone | "America/Los_Angeles" | 1761600000 |
+// +-----------+-----------------------+------------+
+// | page      | "public"              | 1761600200 |
+// +-----------+-----------------------+------------+
 const CREATE_SETTINGS: &str = r#"
 CREATE TABLE IF NOT EXISTS settings (
     key     TEXT PRIMARY KEY,
@@ -138,15 +123,12 @@ CREATE TABLE IF NOT EXISTS settings (
 ) STRICT;
 "#;
 
-/// `sign_in_tokens`: the hash of each page sign-in link.
-///
-/// ```text
-/// +-------------+------------+
-/// | token_hash  | expires_at |
-/// +-------------+------------+
-/// | "9f86d08…"  | 1761600600 |
-/// +-------------+------------+
-/// ```
+// `sign_in_tokens`: the hash of each page sign-in link.
+// +-------------+------------+
+// | token_hash  | expires_at |
+// +-------------+------------+
+// | "9f86d08…"  | 1761600600 |
+// +-------------+------------+
 const CREATE_SIGN_IN_TOKENS: &str = r#"
 CREATE TABLE IF NOT EXISTS sign_in_tokens (
     token_hash TEXT PRIMARY KEY,
@@ -154,15 +136,12 @@ CREATE TABLE IF NOT EXISTS sign_in_tokens (
 ) STRICT;
 "#;
 
-/// `sessions`: the hash of each page session cookie.
-///
-/// ```text
-/// +-------------+------------+
-/// | token_hash  | expires_at |
-/// +-------------+------------+
-/// | "9f86d08…"  | 1761600600 |
-/// +-------------+------------+
-/// ```
+// `sessions`: the hash of each page session cookie.
+// +-------------+------------+
+// | token_hash  | expires_at |
+// +-------------+------------+
+// | "9f86d08…"  | 1761600600 |
+// +-------------+------------+
 const CREATE_SESSIONS: &str = r#"
 CREATE TABLE IF NOT EXISTS sessions (
     token_hash TEXT PRIMARY KEY,
@@ -170,15 +149,12 @@ CREATE TABLE IF NOT EXISTS sessions (
 ) STRICT;
 "#;
 
-/// `summary`: one row, the compaction summary of every turn up to `through`.
-///
-/// ```text
-/// +----+---------+-----------------------------------+
-/// | id | through | text                              |
-/// +----+---------+-----------------------------------+
-/// | 1  | 40      | "The user is moving to Austin…"   |
-/// +----+---------+-----------------------------------+
-/// ```
+// `summary`: one row, the compaction summary of every turn up to `through`.
+// +----+---------+-----------------------------------+
+// | id | through | text                              |
+// +----+---------+-----------------------------------+
+// | 1  | 40      | "The user is moving to Austin…"   |
+// +----+---------+-----------------------------------+
 const CREATE_SUMMARY: &str = r#"
 CREATE TABLE IF NOT EXISTS summary (
     id      INTEGER PRIMARY KEY CHECK (id = 1),
