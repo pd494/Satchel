@@ -1,9 +1,9 @@
 use crate::agent::Agent;
-use crate::linq::{InboundMessage, LinqClient, Part};
+use crate::linq::{LinqClient, Part};
 use crate::media::{Kind, Link, Media};
 use crate::tools::{Remind, Search, Tapback, ToolCall, ToolResult};
 use crate::usernames::Usernames;
-use crate::PAGE_DOMAIN;
+use crate::{EVENT_ID_HEADER, PAGE_DOMAIN, SPACE_ID_HEADER};
 use base64::{
     engine::general_purpose::STANDARD as BASE64, engine::general_purpose::URL_SAFE_NO_PAD, Engine,
 };
@@ -14,8 +14,8 @@ use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::time::Duration;
 use worker::{
-    console_error, durable_object, DurableObject, Env, Error, Headers, Method, Request,
-    RequestInit, Response, Result, SqlStorage, SqlStorageValue, State,
+    console_error, durable_object, DurableObject, Env, Error, Method, Request, Response, Result,
+    SqlStorage, SqlStorageValue, State,
 };
 
 pub mod schema;
@@ -74,34 +74,6 @@ impl Satchel {
     pub const BINDING: &str = "SATCHEL";
 
     // --- Routes ----------------------------------------------------------------------------------
-
-    /// Forwards one inbound text to the sender's Durable Object, which replies from its alarm.
-    pub async fn forward(env: &Env, message: &InboundMessage) -> Result<()> {
-        let stub = env
-            .durable_object(Self::BINDING)?
-            .get_by_name(&message.sender_id)?;
-
-        let headers = Headers::new();
-        headers.set(EVENT_ID_HEADER, &message.event_id)?;
-        headers.set(SPACE_ID_HEADER, &message.space_id)?;
-        let request = Request::new_with_init(
-            "https://do/",
-            RequestInit::new()
-                .with_method(Method::Post)
-                .with_body(Some(message.text.as_str().into()))
-                .with_headers(headers),
-        )?;
-        let mut response = stub.fetch_with_request(request).await?;
-        match response.status_code() {
-            200..=299 => Ok(()),
-            status => {
-                let detail = response.text().await.unwrap_or_default();
-                Err(Error::RustError(format!(
-                    "Satchel DO returned {status} {detail}"
-                )))
-            }
-        }
-    }
 
     fn user_do_id(&self) -> String {
         self.state.id().to_string()
@@ -1845,10 +1817,6 @@ struct Fact {
 }
 
 // --- Constants -----------------------------------------------------------------------------------
-
-const EVENT_ID_HEADER: &str = "x-event-id";
-
-const SPACE_ID_HEADER: &str = "x-space-id";
 
 /// Storage key for the space the alarm replies into.
 const SPACE_ID_KEY: &str = "space_id";

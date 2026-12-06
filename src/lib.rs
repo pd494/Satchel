@@ -8,9 +8,13 @@ mod usernames;
 use durobj::Satchel;
 use linq::{LinqRequestOutcome, LinqWebhook};
 use usernames::{Usernames, RESERVED_SUBDOMAINS};
-use worker::{event, Context, Env, Headers, Method, Request, RequestInit, Response, Result, Url};
+use worker::{
+    event, Context, Env, Error, Headers, Method, Request, RequestInit, Response, Result, Url,
+};
 
 const PAGE_DOMAIN: &str = "textsatchel.com";
+const EVENT_ID_HEADER: &str = "x-event-id";
+const SPACE_ID_HEADER: &str = "x-space-id";
 const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; \
     style-src 'self' 'unsafe-inline' https://api.fontshare.com; font-src https://cdn.fontshare.com; \
     img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; \
@@ -50,8 +54,30 @@ impl Api {
             LinqRequestOutcome::BadSignature => return Response::error("bad signature", 401),
             LinqRequestOutcome::TooLarge => return Response::error("payload too large", 413),
         };
-        Satchel::forward(env, &message).await?;
-        Response::ok("ok")
+        let stub = env
+            .durable_object(Satchel::BINDING)?
+            .get_by_name(&message.sender_id)?;
+
+        let headers = Headers::new();
+        headers.set(EVENT_ID_HEADER, &message.event_id)?;
+        headers.set(SPACE_ID_HEADER, &message.space_id)?;
+        let request = Request::new_with_init(
+            "https://do/",
+            RequestInit::new()
+                .with_method(Method::Post)
+                .with_body(Some(message.text.as_str().into()))
+                .with_headers(headers),
+        )?;
+        let mut response = stub.fetch_with_request(request).await?;
+        match response.status_code() {
+            200..=299 => Response::ok("ok"),
+            status => {
+                let detail = response.text().await.unwrap_or_default();
+                Err(Error::RustError(format!(
+                    "Satchel DO returned {status} {detail}"
+                )))
+            }
+        }
     }
 
     async fn page_files(req: Request, env: &Env) -> Result<Response> {
