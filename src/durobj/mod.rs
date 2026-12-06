@@ -24,16 +24,96 @@ const SPACE_ID_HEADER: &str = "x-space-id";
 const SPACE_ID_KEY: &str = "space_id";
 const SESSION_COOKIE: &str = "__Host-session";
 
+/// `messages`: every text the user sent and every reply. `sent` on a user message means it was
+/// answered, by its own reply or a later one.
+///
 /// ```text
 /// +----+-----------+------------------+----------+----------+----------+------+------------+
 /// | id | role      | content          | event_id | reply_to | attempts | sent | created_at |
 /// +----+-----------+------------------+----------+----------+----------+------+------------+
-/// | 1  | user      | "what was that…" | evt_1    | NULL     | 1        | 0    | 1761600000 |
+/// | 1  | user      | "what was that…" | evt_1    | NULL     | 1        | 1    | 1761600000 |
 /// +----+-----------+------------------+----------+----------+----------+------+------------+
 /// | 2  | assistant | "Sunset Lofts…"  | NULL     | evt_1    | 0        | 1    | 1761600002 |
 /// +----+-----------+------------------+----------+----------+----------+------+------------+
 /// ```
-/// `sent` on a user message means it was answered, by its own reply or a later one.
+///
+/// ---
+///
+/// `chat`: a view of `messages`. `turn` is the id of the user message a row answers.
+///
+/// ```text
+/// +----+------+-----------+------------------+------------+
+/// | id | turn | role      | content          | created_at |
+/// +----+------+-----------+------------------+------------+
+/// | 1  | 1    | user      | "what was that…" | 1761600000 |
+/// +----+------+-----------+------------------+------------+
+/// | 2  | 1    | assistant | "Sunset Lofts…"  | 1761600002 |
+/// +----+------+-----------+------------------+------------+
+/// ```
+///
+/// ---
+///
+/// `messages_fts`: the full-text index of `messages.content`, for `chat_matches`.
+///
+/// ```text
+/// +-------+------------------+
+/// | rowid | content          |
+/// +-------+------------------+
+/// | 1     | "what was that…" |
+/// +-------+------------------+
+/// ```
+///
+/// ---
+///
+/// `saved`: every saved link, file, and note. A row with `due_at` is a pending reminder.
+///
+/// ```text
+/// +----+------------+-------+----------------+----------------+---------------+--------------+--------+--------+------------+------------+--------+----------+
+/// | id | message_id | media | content        | title          | description   | context      | vector | image  | created_at | due_at     | repeat | until_at |
+/// +----+------------+-------+----------------+----------------+---------------+--------------+--------+--------+------------+------------+--------+----------+
+/// | 1  | 1          | link  | "https://sun…" | "Sunset Lofts" | "2br lofts…"  | "for austin" | <blob> | <blob> | 1761600000 | NULL       | NULL   | NULL     |
+/// +----+------------+-------+----------------+----------------+---------------+--------------+--------+--------+------------+------------+--------+----------+
+/// | 2  | 3          | note  | "laundry"      | NULL           | "laundry"     | NULL         | NULL   | NULL   | 1761600100 | 1761686400 | "P1W"  | NULL     |
+/// +----+------------+-------+----------------+----------------+---------------+--------------+--------+--------+------------+------------+--------+----------+
+/// ```
+///
+/// ---
+///
+/// `settings`: facts and preferences the user stated. `said_at` dates each one.
+///
+/// ```text
+/// +-----------+-----------------------+------------+
+/// | key       | value                 | said_at    |
+/// +-----------+-----------------------+------------+
+/// | time_zone | "America/Los_Angeles" | 1761600000 |
+/// +-----------+-----------------------+------------+
+/// | page      | "public"              | 1761600200 |
+/// +-----------+-----------------------+------------+
+/// ```
+///
+/// ---
+///
+/// `sign_in_tokens` and `sessions`: the hashes of page sign-in links and page session cookies.
+///
+/// ```text
+/// +-------------+------------+
+/// | token_hash  | expires_at |
+/// +-------------+------------+
+/// | "9f86d08…"  | 1761600600 |
+/// +-------------+------------+
+/// ```
+///
+/// ---
+///
+/// `summary`: one row, the compaction summary of every turn up to `through`.
+///
+/// ```text
+/// +----+---------+-----------------------------------+
+/// | id | through | text                              |
+/// +----+---------+-----------------------------------+
+/// | 1  | 40      | "The user is moving to Austin…"   |
+/// +----+---------+-----------------------------------+
+/// ```
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS messages (
     id         INTEGER PRIMARY KEY,
