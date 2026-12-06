@@ -538,14 +538,16 @@ impl Satchel {
             }
         }
 
-        let wait = self.receive(&event_id, &text)?;
+        self.save_user_message(&event_id, &text)?;
+        let debounced = Timestamp::now().as_second() + DEBOUNCE;
+        let wake_at = self.next_due()?.unwrap_or(debounced).min(debounced);
         storage.put(SPACE_ID_KEY, &space_id).await?;
-        storage.set_alarm(wait).await?;
+        storage.set_alarm(Self::until(wake_at)).await?;
         Response::ok("ok")
     }
 
     fn page(&self, req: &Request) -> Result<Response> {
-        let public = self.page_is_public()?;
+        let public = self.setting("page")?.as_deref() == Some("public");
         let signed_in = self.signed_in(req)?;
         Self::json(json!({ "public": public, "signed_in": signed_in }))
     }
@@ -554,7 +556,13 @@ impl Satchel {
         let Ok(sign_in) = req.json::<SignIn>().await else {
             return Response::error("bad request", 400);
         };
-        if !self.take_sign_in_token(&sign_in.token)? {
+        let delete_query = "DELETE FROM sign_in_tokens \
+            WHERE token_hash = ? AND expires_at > unixepoch() RETURNING expires_at";
+        let used: Vec<serde_json::Value> = self
+            .sql
+            .exec(delete_query, Some(vec![Self::hash(&sign_in.token).into()]))?
+            .to_array()?;
+        if used.is_empty() {
             let expired = json!({ "error": "This sign-in link expired or was already used." });
             return Ok(Self::json(expired)?.with_status(401));
         }
@@ -591,7 +599,13 @@ impl Satchel {
         };
         for cookie in cookies.split(';') {
             if let Some(session) = cookie.trim().strip_prefix(&format!("{SESSION_COOKIE}=")) {
-                return self.has_session(session);
+                let select_query = "SELECT expires_at FROM sessions \
+                    WHERE token_hash = ? AND expires_at > unixepoch()";
+                let found: Vec<serde_json::Value> = self
+                    .sql
+                    .exec(select_query, Some(vec![Self::hash(session).into()]))?
+                    .to_array()?;
+                return Ok(!found.is_empty());
             }
         }
         Ok(false)
@@ -601,20 +615,6 @@ impl Satchel {
         let mut response = Response::from_json(&body)?;
         response.headers_mut().set("cache-control", "no-store")?;
         Ok(response)
-    }
-
-    /// Returns every pending reminder, soonest first.
-    fn reminders(&self) -> Result<Vec<Reminder>> {
-        let select_query = format!("{REMINDERS} ORDER BY r.due_at");
-        self.sql.exec(&select_query, None)?.to_array()
-    }
-
-    /// Returns the reminders due at or before `now`, soonest first.
-    fn due_reminders(&self, now: i64) -> Result<Vec<Reminder>> {
-        let select_query = format!("{REMINDERS} AND r.due_at <= ? ORDER BY r.due_at");
-        self.sql
-            .exec(&select_query, Some(vec![now.into()]))?
-            .to_array()
     }
 
     /// Returns the pending reminder `id`, if there is one.
@@ -690,10 +690,6 @@ impl Satchel {
         Ok(())
     }
 
-    fn page_is_public(&self) -> Result<bool> {
-        Ok(self.setting("page")?.as_deref() == Some("public"))
-    }
-
     fn new_token(&self, kind: Token) -> Result<String> {
         let mut random = vec![0u8; kind.bytes()];
         getrandom::getrandom(&mut random).map_err(|error| Error::RustError(error.to_string()))?;
@@ -713,26 +709,6 @@ impl Satchel {
         Ok(token)
     }
 
-    fn take_sign_in_token(&self, token: &str) -> Result<bool> {
-        let delete_query = "DELETE FROM sign_in_tokens \
-            WHERE token_hash = ? AND expires_at > unixepoch() RETURNING expires_at";
-        let found: Vec<serde_json::Value> = self
-            .sql
-            .exec(delete_query, Some(vec![Self::hash(token).into()]))?
-            .to_array()?;
-        Ok(!found.is_empty())
-    }
-
-    fn has_session(&self, session: &str) -> Result<bool> {
-        let select_query =
-            "SELECT expires_at FROM sessions WHERE token_hash = ? AND expires_at > unixepoch()";
-        let found: Vec<serde_json::Value> = self
-            .sql
-            .exec(select_query, Some(vec![Self::hash(session).into()]))?
-            .to_array()?;
-        Ok(!found.is_empty())
-    }
-
     fn hash(token: &str) -> String {
         URL_SAFE_NO_PAD.encode(Sha256::digest(token.as_bytes()))
     }
@@ -743,39 +719,6 @@ impl Satchel {
         Ok(rows.pop())
     }
 
-    /// Writes nothing if a reset deleted the rows during the model call. Returns whether it
-    /// wrote. The facts get the date of the first row.
-    fn save_compaction(
-        &self,
-        rows: &[Row],
-        summary: &str,
-        facts: &[SettingChange],
-    ) -> Result<bool> {
-        let (Some(first), Some(last)) = (rows.first(), rows.last()) else {
-            return Ok(false);
-        };
-        let select_query = format!("{ROW} WHERE id = ? AND created_at = ?");
-        let found: Vec<Row> = self
-            .sql
-            .exec(
-                &select_query,
-                Some(vec![last.id.into(), last.created_at.into()]),
-            )?
-            .to_array()?;
-        if found.is_empty() {
-            return Ok(false);
-        }
-
-        for fact in facts {
-            self.change_setting(fact, first.created_at)?;
-        }
-        let upsert_query = "INSERT INTO summary (id, through, text) VALUES (1, ?, ?) \
-            ON CONFLICT (id) DO UPDATE SET through = excluded.through, text = excluded.text";
-        self.sql
-            .exec(upsert_query, Some(vec![last.turn.0.into(), summary.into()]))?;
-        Ok(true)
-    }
-
     fn save_user_message(&self, event_id: &str, content: &str) -> Result<()> {
         let insert_query = "INSERT OR IGNORE INTO messages (role, event_id, content) \
             VALUES ('user', ?, ?)";
@@ -783,21 +726,6 @@ impl Satchel {
             insert_query,
             Some(vec![
                 SqlStorageValue::String(event_id.to_string()),
-                SqlStorageValue::String(content.to_string()),
-            ]),
-        )?;
-        Ok(())
-    }
-
-    /// Inserts the assistant's reply, linked to the user message it answers via `reply_to`.
-    /// The reply is unsent until `mark_sent`, and `inbox` sends it again until then.
-    fn save_agent_message(&self, reply_to: &str, content: &str) -> Result<()> {
-        let insert_query =
-            "INSERT INTO messages (role, reply_to, content) VALUES ('assistant', ?, ?)";
-        self.sql.exec(
-            insert_query,
-            Some(vec![
-                SqlStorageValue::String(reply_to.to_string()),
                 SqlStorageValue::String(content.to_string()),
             ]),
         )?;
@@ -825,26 +753,7 @@ impl Satchel {
         self.sql.exec(&select_query, Some(values))?.to_array()
     }
 
-    /// The user's texts from `first_id` on, plus the user text just before it.
-    fn recent_user_texts(&self, first_id: i64) -> Result<Vec<Row>> {
-        let select_query = format!(
-            "{ROW} WHERE chat.role = 'user' AND chat.id >= \
-            (SELECT COALESCE(MAX(id), 0) FROM messages WHERE role = 'user' AND id < ?1)"
-        );
-        self.sql
-            .exec(&select_query, Some(vec![first_id.into()]))?
-            .to_array()
-    }
-
-    /// The messages of one turn: a user text and the reply to it, oldest first.
-    fn turn_messages(&self, turn: Turn) -> Result<Vec<Row>> {
-        let select_query = format!("{ROW} WHERE turn = ? ORDER BY id");
-        self.sql
-            .exec(&select_query, Some(vec![turn.0.into()]))?
-            .to_array()
-    }
-
-    /// Past messages from both sides in the turns before `before_turn`, between `after` and
+    /// Past messages in the turns before `before_turn`, between `after` and
     /// `before`. With a `query`, the best word matches come first. Without one, the newest.
     fn chat_matches(
         &self,
@@ -885,13 +794,6 @@ impl Satchel {
         self.sql.exec(&select_query, Some(values))?.to_array()
     }
 
-    /// Counts one run for the user message `event_id`, before the run starts.
-    fn record_attempt(&self, event_id: &str) -> Result<()> {
-        let update_query = "UPDATE messages SET attempts = attempts + 1 WHERE event_id = ?";
-        self.sql.exec(update_query, Some(vec![event_id.into()]))?;
-        Ok(())
-    }
-
     /// Returns every user message that is not answered yet, oldest first.
     fn unanswered(&self) -> Result<Vec<UnansweredMessage>> {
         let select_query = "SELECT u.id, u.event_id, u.content, u.attempts, u.created_at, \
@@ -899,17 +801,6 @@ impl Satchel {
             FROM messages AS u LEFT JOIN messages AS a ON a.reply_to = u.event_id \
             WHERE u.role = 'user' AND u.sent = 0 ORDER BY u.id";
         self.sql.exec(select_query, None)?.to_array()
-    }
-
-    /// Whether a saved link or file has the URL `url`. A note or a reminder is the model's words,
-    /// so its text never counts.
-    fn is_saved(&self, url: &str) -> Result<bool> {
-        let select_query = "SELECT 1 FROM saved WHERE content = ? AND media != 'note' LIMIT 1";
-        let found: Vec<serde_json::Value> = self
-            .sql
-            .exec(select_query, Some(vec![url.into()]))?
-            .to_array()?;
-        Ok(!found.is_empty())
     }
 
     fn upsert_saved(
@@ -953,29 +844,6 @@ impl Satchel {
             .one()
     }
 
-    /// Returns the items with search text saved at or after `after` and before `before`,
-    /// newest first.
-    fn searchable(&self, after: Option<i64>, before: Option<i64>) -> Result<Vec<Saved>> {
-        let select_query = format!(
-            "SELECT {SAVED} FROM saved WHERE vector IS NOT NULL AND description IS NOT NULL \
-            AND (?1 IS NULL OR created_at >= ?1) AND (?2 IS NULL OR created_at < ?2) \
-            ORDER BY created_at DESC, id DESC"
-        );
-        self.sql
-            .exec(&select_query, Some(vec![after.into(), before.into()]))?
-            .to_array()
-    }
-
-    /// Saves an inbound text so `inbox` replies to it later. Returns when to run `inbox`: after
-    /// `DEBOUNCE`, or sooner when a reminder is due first.
-    fn receive(&self, event_id: &str, text: &str) -> Result<Duration> {
-        self.save_user_message(event_id, text)?;
-        let debounced = Timestamp::now().as_second() + DEBOUNCE;
-        Ok(Self::until(
-            self.next_due()?.unwrap_or(debounced).min(debounced),
-        ))
-    }
-
     fn until(at: i64) -> Duration {
         Duration::from_secs(at.saturating_sub(Timestamp::now().as_second()).max(0) as u64)
     }
@@ -983,7 +851,12 @@ impl Satchel {
     fn queue_due_reminders(&self) -> Result<()> {
         let zone = self.time_zone()?.unwrap_or(TimeZone::UTC);
         let now = Timestamp::now().as_second();
-        for reminder in self.due_reminders(now)? {
+        let due_query = format!("{REMINDERS} AND r.due_at <= ? ORDER BY r.due_at");
+        let due: Vec<Reminder> = self
+            .sql
+            .exec(&due_query, Some(vec![now.into()]))?
+            .to_array()?;
+        for reminder in due {
             let event_id = format!(
                 "{REMINDER_EVENT_PREFIX}{}:{}",
                 reminder.id, reminder.schedule.due_at
@@ -1058,8 +931,10 @@ impl Satchel {
             // Count this attempt before the run, on every text of the burst. A crash mid-run
             // still counts toward `MAX_ATTEMPTS`, and a new text does not restart the count.
             let last_try = burst.iter().any(|sent| sent.attempts >= MAX_ATTEMPTS);
+            let attempt_query = "UPDATE messages SET attempts = attempts + 1 WHERE event_id = ?";
             for sent in &burst {
-                self.record_attempt(&sent.event_id)?;
+                self.sql
+                    .exec(attempt_query, Some(vec![sent.event_id.as_str().into()]))?;
             }
 
             // Get the reply: the stored one, `SORRY`, or a new one from the model.
@@ -1122,7 +997,12 @@ impl Satchel {
         for earlier in earlier {
             self.mark_sent(&earlier.event_id)?;
         }
-        self.save_agent_message(&message.event_id, &text)?;
+        let insert_query =
+            "INSERT INTO messages (role, reply_to, content) VALUES ('assistant', ?, ?)";
+        self.sql.exec(
+            insert_query,
+            Some(vec![message.event_id.as_str().into(), text.as_str().into()]),
+        )?;
         Ok(text)
     }
 
@@ -1456,20 +1336,21 @@ impl Satchel {
                 // model saves only a link that is saved, or one from the user text just before
                 // the newest texts, as in "is this legit? <link>" and then "ok save it". Gemma
                 // once saved a file name the user typed as a website.
-                let mut links_before_burst = Vec::new();
-                for row in self.recent_user_texts(burst[0].id)? {
-                    if row.id < burst[0].id {
-                        for link in Link::find_all(&row.content) {
-                            links_before_burst.push(link.url);
-                        }
+                let previous_query = format!(
+                    "{ROW} WHERE chat.role = 'user' AND chat.id < ? ORDER BY chat.id DESC LIMIT 1"
+                );
+                let previous_text: Vec<Row> = self
+                    .sql
+                    .exec(&previous_query, Some(vec![burst[0].id.into()]))?
+                    .to_array()?;
+                let mut links_before_burst = HashSet::new();
+                for row in previous_text {
+                    for link in Link::find_all(&row.content) {
+                        links_before_burst.insert(link.url.to_string());
                     }
                 }
                 for url in urls {
-                    let Some(link) = Link::find_all(url).pop() else {
-                        return Ok(ToolResult::Error(format!("{url} is not a URL")));
-                    };
-                    if !self.is_saved(link.url.as_str())? && !links_before_burst.contains(&link.url)
-                    {
+                    if !self.is_known_url(url, &links_before_burst)? {
                         return Ok(ToolResult::Error(format!(
                             "{url} cannot be saved: it is not saved, and the user did not send it before these messages."
                         )));
@@ -1555,7 +1436,16 @@ impl Satchel {
             return Ok(false);
         };
         let url = link.url.to_string();
-        Ok(user_urls.contains(&url) || self.is_saved(&url)?)
+        if user_urls.contains(&url) {
+            return Ok(true);
+        }
+        // A note or a reminder is the model's words. Its text never counts.
+        let select_query = "SELECT 1 FROM saved WHERE content = ? AND media != 'note' LIMIT 1";
+        let found: Vec<serde_json::Value> = self
+            .sql
+            .exec(select_query, Some(vec![url.into()]))?
+            .to_array()?;
+        Ok(!found.is_empty())
     }
 
     async fn finish(
@@ -1890,16 +1780,36 @@ impl Satchel {
         if new_summary.is_empty() {
             return Err("the compaction returned an empty summary".into());
         }
-        let mut facts = Vec::new();
+
+        // A reset during the model call deleted the chat. Then nothing is written.
+        let first = &messages_before_compaction[0];
+        let last = &messages_before_compaction[messages_before_compaction.len() - 1];
+        let select_query = format!("{ROW} WHERE id = ? AND created_at = ?");
+        let still_there: Vec<Row> = self
+            .sql
+            .exec(
+                &select_query,
+                Some(vec![last.id.into(), last.created_at.into()]),
+            )?
+            .to_array()?;
+        if still_there.is_empty() {
+            console_error!("a reset deleted the chat during compaction");
+            return Ok(());
+        }
+
+        // The facts get the date of the first compacted message.
         for fact in compaction.facts {
             match SettingChange::parse(&fact.key, &fact.value) {
-                Ok(change) => facts.push(change),
+                Ok(change) => self.change_setting(&change, first.created_at)?,
                 Err(error) => console_error!("compaction fact {}: {error}", fact.key),
             }
         }
-        if !self.save_compaction(&messages_before_compaction, &new_summary, &facts)? {
-            console_error!("a reset deleted the chat during compaction");
-        }
+        let upsert_query = "INSERT INTO summary (id, through, text) VALUES (1, ?, ?) \
+            ON CONFLICT (id) DO UPDATE SET through = excluded.through, text = excluded.text";
+        self.sql.exec(
+            upsert_query,
+            Some(vec![last.turn.0.into(), new_summary.into()]),
+        )?;
         Ok(())
     }
 
@@ -1932,7 +1842,7 @@ impl Satchel {
         Ok(ToolResult::Done(found.join("\n\n")))
     }
 
-    /// The past messages from both sides that best answer `query`, each with the rest of its turn.
+    /// The past messages that best answer `query`, each with the rest of its turn.
     /// Without a query, the newest in the time window.
     async fn search_chat(
         &self,
@@ -1950,8 +1860,7 @@ impl Satchel {
             return Ok(lines);
         };
 
-        // Candidates: the best word matches from both sides of the chat. A repeated text adds
-        // nothing.
+        // Candidates: the best word matches in the chat. A repeated text adds nothing.
         let mut candidates = Vec::new();
         let mut seen = HashSet::new();
         for row in self.chat_matches(Some(query), after, before, before_turn, CHAT_MATCHES)? {
@@ -2026,7 +1935,12 @@ impl Satchel {
                 continue;
             }
             shown_turns.push(hit.turn);
-            for mut row in self.turn_messages(hit.turn)? {
+            let turn_query = format!("{ROW} WHERE turn = ? ORDER BY id");
+            let whole_turn: Vec<Row> = self
+                .sql
+                .exec(&turn_query, Some(vec![hit.turn.0.into()]))?
+                .to_array()?;
+            for mut row in whole_turn {
                 if row.id == hit.id {
                     row.content = passages[passage].clone();
                     lines.push(Self::transcript_line(&row, zone, None)?);
@@ -2048,7 +1962,15 @@ impl Satchel {
         before: Option<i64>,
         zone: &TimeZone,
     ) -> Result<Vec<String>> {
-        let mut rows = self.searchable(after, before)?;
+        let select_query = format!(
+            "SELECT {SAVED} FROM saved WHERE vector IS NOT NULL AND description IS NOT NULL \
+            AND (?1 IS NULL OR created_at >= ?1) AND (?2 IS NULL OR created_at < ?2) \
+            ORDER BY created_at DESC, id DESC"
+        );
+        let mut rows: Vec<Saved> = self
+            .sql
+            .exec(&select_query, Some(vec![after.into(), before.into()]))?
+            .to_array()?;
         if rows.is_empty() {
             return Ok(Vec::new());
         }
@@ -2219,7 +2141,8 @@ impl Satchel {
     fn prompt_context(&self) -> Result<String> {
         let time_zone = self.time_zone()?;
         let mut text = Self::now_line(time_zone.as_ref())?;
-        let reminders = self.reminders()?;
+        let reminders_query = format!("{REMINDERS} ORDER BY r.due_at");
+        let reminders: Vec<Reminder> = self.sql.exec(&reminders_query, None)?.to_array()?;
         if !reminders.is_empty() {
             let zone = time_zone.unwrap_or(TimeZone::UTC);
             text.push_str("\nPending reminders:");
