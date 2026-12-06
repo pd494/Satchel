@@ -2,7 +2,7 @@ use super::*;
 
 impl Satchel {
     /// Replies to every unanswered message.
-    /// Returns how long until the next reminder or waiting burst, or `None` if none is pending.
+    /// Returns how long until the next reminder or waiting texts, or `None` if none is pending.
     pub(super) async fn inbox(&self, space_id: &str) -> Result<Option<Duration>> {
         // Show the user that Satchel read the chat. A failure here does not stop the replies.
         if let Err(error) = self.linq.mark_read(space_id).await {
@@ -33,27 +33,27 @@ impl Satchel {
             self.set_reminder(reminder.id, next.as_ref())?;
         }
 
-        let mut burst_due_at = self.reply_all(space_id).await?;
-        if burst_due_at.is_none() {
+        let mut reply_due_at = self.reply_all(space_id).await?;
+        if reply_due_at.is_none() {
             if let Err(error) = self.compact().await {
                 console_error!("compaction failed: {error}");
             }
-            burst_due_at = self.reply_all(space_id).await?;
+            reply_due_at = self.reply_all(space_id).await?;
         }
 
         // A text that came in while this ran set its own alarm, and the alarm this returns
         // replaces it. It waits out its debounce, not the next reminder. A text Satchel kept
         // after a failed send is tried again now.
-        if burst_due_at.is_none() {
+        if reply_due_at.is_none() {
             let waiting = Self::next_turn(self.unanswered()?);
-            burst_due_at = waiting.last().map(|message| message.created_at + DEBOUNCE);
+            reply_due_at = waiting.last().map(|message| message.created_at + DEBOUNCE);
         }
 
-        // Wake for the next reminder or the waiting burst, whichever comes first.
-        let wake_at = match (self.next_due()?, burst_due_at) {
-            (Some(reminder), Some(burst)) => reminder.min(burst),
+        // Wake for the next reminder or the waiting texts, whichever comes first.
+        let wake_at = match (self.next_due()?, reply_due_at) {
+            (Some(reminder), Some(reply)) => reminder.min(reply),
             (Some(reminder), None) => reminder,
-            (None, Some(burst)) => burst,
+            (None, Some(reply)) => reply,
             (None, None) => return Ok(None),
         };
         Ok(Some(Self::until(wake_at)))
@@ -63,28 +63,28 @@ impl Satchel {
         Duration::from_secs(at.saturating_sub(Timestamp::now().as_second()).max(0) as u64)
     }
 
-    /// Replies to every burst it can. Stops at a burst whose newest text is under `DEBOUNCE`
-    /// seconds old, and returns the time that burst can be answered. Returns `None` when every
+    /// Replies to all the texts it can. Stops at texts whose newest one is under `DEBOUNCE`
+    /// seconds old, and returns the time they can be answered. Returns `None` when every
     /// text has its reply.
     pub(super) async fn reply_all(&self, space_id: &str) -> Result<Option<i64>> {
-        let mut burst_due_at = None;
+        let mut reply_due_at = None;
         loop {
-            let burst = Self::next_turn(self.unanswered()?);
-            let Some(message) = burst.last() else {
+            let texts = Self::next_turn(self.unanswered()?);
+            let Some(message) = texts.last() else {
                 break;
             };
             // A text that arrived while this alarm ran waits out its own debounce.
             let debounced = message.created_at + DEBOUNCE;
             if !message.alone() && debounced > Timestamp::now().as_second() {
-                burst_due_at = Some(debounced);
+                reply_due_at = Some(debounced);
                 break;
             }
 
-            // Count this attempt before the run, on every text of the burst. A crash mid-run
+            // Count this attempt before the run, on every text. A crash mid-run
             // still counts toward `MAX_ATTEMPTS`, and a new text does not restart the count.
-            let last_try = burst.iter().any(|sent| sent.attempts >= MAX_ATTEMPTS);
+            let last_try = texts.iter().any(|sent| sent.attempts >= MAX_ATTEMPTS);
             let attempt_query = "UPDATE messages SET attempts = attempts + 1 WHERE event_id = ?";
-            for sent in &burst {
+            for sent in &texts {
                 self.sql
                     .exec(attempt_query, Some(vec![sent.event_id.as_str().into()]))?;
             }
@@ -94,7 +94,7 @@ impl Satchel {
             if typing {
                 self.show_typing(space_id, true).await;
             }
-            let reply = self.response_for(&burst, last_try).await;
+            let reply = self.response_for(&texts, last_try).await;
             if typing && !matches!(&reply, Ok(text) if !text.is_empty()) {
                 self.show_typing(space_id, false).await;
             }
@@ -108,7 +108,7 @@ impl Satchel {
             }
             sent?;
         }
-        Ok(burst_due_at)
+        Ok(reply_due_at)
     }
 
     /// Typing dots are a nicety. A failure does not stop the reply.
@@ -130,22 +130,22 @@ impl Satchel {
     }
 
     /// Returns the stored unsent reply, or makes and stores a new one. The reply belongs to the
-    /// last text of the burst and is empty if the model only reacted. The other texts are marked
+    /// newest text and is empty if the model only reacted. The other texts are marked
     /// answered.
     pub(super) async fn response_for(
         &self,
-        burst: &[UnansweredMessage],
+        texts: &[UnansweredMessage],
         last_try: bool,
     ) -> Result<String> {
-        let (message, earlier) = burst.split_last().expect("a burst has a text");
+        let (message, earlier) = texts.split_last().expect("a reply answers a text");
         if let Some(text) = &message.response {
             return Ok(text.clone());
         }
 
         let username = Usernames::username(&self.env, &self.user_do_id(), None).await?;
         let text = match (last_try, username) {
-            (false, Some(username)) => self.run_agent(burst, message, &username).await?,
-            (false, None) => self.onboard(burst, message).await?,
+            (false, Some(username)) => self.run_agent(texts, &username).await?,
+            (false, None) => self.onboard(texts, message).await?,
             (true, _) if message.is_reminder() => message.content.clone(),
             (true, _) => SORRY.to_string(),
         };
@@ -164,11 +164,11 @@ impl Satchel {
 
     pub(super) async fn onboard(
         &self,
-        burst: &[UnansweredMessage],
+        texts: &[UnansweredMessage],
         message: &UnansweredMessage,
     ) -> Result<String> {
         let chat = self.chat(None, Some(message.turn()))?;
-        if chat.len() == burst.len() {
+        if chat.len() == texts.len() {
             return Ok(INTRO.to_string());
         }
         let Some(name) = Usernames::parse(&message.content) else {

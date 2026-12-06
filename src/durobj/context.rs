@@ -23,12 +23,9 @@ impl Satchel {
         ]);
         let mut context = vec![json!({ "role": "system", "content": system_prompt })];
         for row in chat {
-            let content = if row.content.is_empty() {
-                TAPBACK
-            } else {
-                row.content.as_str()
-            };
-            context.push(json!({ "role": row.role, "content": content }));
+            if !row.content.is_empty() {
+                context.push(json!({ "role": row.role, "content": row.content }));
+            }
         }
         context.push(json!({ "role": "system", "content": now }));
         Ok(context)
@@ -110,11 +107,7 @@ impl Satchel {
         Ok(lines.join("\n"))
     }
 
-    pub(super) fn transcript_line(
-        row: &Row,
-        zone: &TimeZone,
-        max_chars: Option<usize>,
-    ) -> Result<String> {
+    pub(super) fn transcript_line(row: &Row, zone: &TimeZone) -> Result<String> {
         let sent = Timestamp::from_second(row.created_at)
             .map_err(|error| error.to_string())?
             .to_zoned_datetime(zone.clone())
@@ -128,11 +121,7 @@ impl Satchel {
         if one_line.is_empty() {
             return Ok(format!("- {sent}, {who}: (tapback)"));
         }
-        let text = match max_chars {
-            Some(max_chars) => one_line.chars().take(max_chars).collect(),
-            None => one_line,
-        };
-        Ok(format!("- {sent}, {who}: {text}"))
+        Ok(format!("- {sent}, {who}: {one_line}"))
     }
 
     // --- Compaction ------------------------------------------------------------------------------
@@ -172,7 +161,7 @@ impl Satchel {
         let zone = self.time_zone()?.unwrap_or(TimeZone::UTC);
         let mut transcript = Vec::new();
         for row in &messages_before_compaction {
-            transcript.push(Self::transcript_line(row, &zone, None)?);
+            transcript.push(Self::transcript_line(row, &zone)?);
         }
         let input = format!(
             "Summary so far:\n{}\n\nUser settings:\n{}\n\nNew messages:\n{}",
@@ -271,9 +260,7 @@ impl Satchel {
         if !matching_saved.is_empty() {
             found.push(format!("Saved items:\n{}", matching_saved.join("\n")));
         }
-        let matching_chat = self
-            .search_chat(query, after, before, before_turn, &zone)
-            .await?;
+        let matching_chat = self.search_chat(query, after, before, before_turn, &zone)?;
         if !matching_chat.is_empty() {
             found.push(format!("Past chat:\n{}", matching_chat.join("\n")));
         }
@@ -286,9 +273,9 @@ impl Satchel {
         Ok(ToolResult::Done(found.join("\n\n")))
     }
 
-    /// The past messages that best answer `query`, each with the rest of its turn.
-    /// Without a query, the newest in the time window.
-    pub(super) async fn search_chat(
+    /// The past messages that best match `query`, each with the rest of its turn. Without a
+    /// query, the newest in the time window.
+    pub(super) fn search_chat(
         &self,
         query: Option<&str>,
         after: Option<i64>,
@@ -296,85 +283,9 @@ impl Satchel {
         before_turn: Turn,
         zone: &TimeZone,
     ) -> Result<Vec<String>> {
-        let Some(query) = query else {
-            let mut lines = Vec::new();
-            for row in self.chat_matches(None, after, before, before_turn, CHAT_HITS)? {
-                lines.push(Self::transcript_line(&row, zone, Some(SNIPPET))?);
-            }
-            return Ok(lines);
-        };
-
-        // Candidates: the best word matches in the chat. A repeated text adds nothing.
-        let mut candidates = Vec::new();
-        let mut seen = HashSet::new();
-        for row in self.chat_matches(Some(query), after, before, before_turn, CHAT_MATCHES)? {
-            let one_line = row.content.split_whitespace().collect::<Vec<_>>().join(" ");
-            if !seen.insert(one_line.to_lowercase()) {
-                continue;
-            }
-            candidates.push(row);
-            if candidates.len() == CHAT_CANDIDATES {
-                break;
-            }
-        }
-        if candidates.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        // Passages: a long message is split into overlapping parts. The answer is then not lost
-        // to the cut at the end of a line.
-        let mut passages = Vec::new();
-        let mut owners = Vec::new();
-        for (owner, row) in candidates.iter().enumerate() {
-            let chars: Vec<char> = row.content.chars().collect();
-            for passage in Self::split_passages(&chars) {
-                passages.push(passage);
-                owners.push(owner);
-            }
-        }
-
-        // Each message keeps its best passage. The best messages come first.
-        let scores = self.agent.rerank(query, &passages).await?;
-        let mut best: Vec<Option<(f32, usize)>> = vec![None; candidates.len()];
-        for (passage, (&owner, &score)) in owners.iter().zip(&scores).enumerate() {
-            match best[owner] {
-                Some((best_score, _)) if best_score >= score => {}
-                _ => best[owner] = Some((score, passage)),
-            }
-        }
-        let mut ranked = Vec::new();
-        for (owner, best_passage) in best.into_iter().enumerate() {
-            if let Some((score, passage)) = best_passage {
-                ranked.push((score, owner, passage));
-            }
-        }
-        ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
-
-        // Lookalikes: a passage that shares at least half its words with one already shown adds
-        // nothing, such as the same question asked again.
-        let mut shown_words: Vec<HashSet<String>> = Vec::new();
-        let mut shown_turns: Vec<Turn> = Vec::new();
+        let mut shown_turns = Vec::new();
         let mut lines = Vec::new();
-        for (_, owner, passage) in ranked {
-            let passage_words: HashSet<String> =
-                Self::words(&passages[passage]).into_iter().collect();
-            let mut lookalike = false;
-            for other in &shown_words {
-                let shared = passage_words.intersection(other).count();
-                let all = passage_words.union(other).count();
-                if all > 0 && shared as f32 / all as f32 >= LOOKALIKE {
-                    lookalike = true;
-                    break;
-                }
-            }
-            if lookalike {
-                continue;
-            }
-            shown_words.push(passage_words);
-
-            // A match shows its whole turn. "what did you say about the sandwich" then gets
-            // Satchel's reply next to the user's text. The match shows its best passage.
-            let hit = &candidates[owner];
+        for hit in self.chat_matches(query, after, before, before_turn, CHAT_MATCHES)? {
             if shown_turns.contains(&hit.turn) {
                 continue;
             }
@@ -384,15 +295,10 @@ impl Satchel {
                 .sql
                 .exec(turn_query, Some(vec![hit.turn.0.into()]))?
                 .to_array()?;
-            for mut row in whole_turn {
-                if row.id == hit.id {
-                    row.content = passages[passage].clone();
-                    lines.push(Self::transcript_line(&row, zone, None)?);
-                } else {
-                    lines.push(Self::transcript_line(&row, zone, Some(SNIPPET))?);
-                }
+            for row in whole_turn {
+                lines.push(Self::transcript_line(&row, zone)?);
             }
-            if shown_turns.len() == CHAT_HITS as usize {
+            if shown_turns.len() == CHAT_HITS {
                 break;
             }
         }
@@ -425,58 +331,17 @@ impl Satchel {
         }
         rows.truncate(SEARCH_RESULTS);
 
-        // Each result shows its search text, or for a long one, the passage that best answers the
-        // query. One reranker call scores every passage. A long note, file, or transcript then
-        // shows the lines that match, not only its start.
-        let mut snippets = Vec::new();
-        let mut passages = Vec::new();
-        let mut owners = Vec::new();
-        for (owner, row) in rows.iter().enumerate() {
-            let text = row.description.as_deref().unwrap_or_default();
-            let one_line: Vec<char> = text
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .chars()
-                .collect();
-            snippets.push(one_line.iter().take(SNIPPET).collect::<String>());
-            if query.is_some() && one_line.len() > SNIPPET {
-                let searched = &one_line[..one_line.len().min(SAVED_TEXT_SEARCHED)];
-                for passage in Self::split_passages(searched) {
-                    passages.push(passage);
-                    owners.push(owner);
-                }
-            }
-        }
-        if let Some(query) = query {
-            if !passages.is_empty() {
-                // A long result shows its two best passages in their order. A filename word at
-                // the end can win the top score, and the second passage then still holds the
-                // answer.
-                let scores = self.agent.rerank(query, &passages).await?;
-                let mut scored_passages: Vec<Vec<(f32, usize)>> = vec![Vec::new(); rows.len()];
-                for (passage, (&owner, &score)) in owners.iter().zip(&scores).enumerate() {
-                    scored_passages[owner].push((score, passage));
-                }
-                for (owner, scored) in scored_passages.iter_mut().enumerate() {
-                    if scored.is_empty() {
-                        continue;
-                    }
-                    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
-                    scored.truncate(2);
-                    scored.sort_by_key(|&(_, passage)| passage);
-                    let mut top_two = Vec::new();
-                    for &(_, passage) in scored.iter() {
-                        top_two.push(passages[passage].as_str());
-                    }
-                    snippets[owner] = top_two.join(" … ");
-                }
-            }
-        }
-
         // One line per result. A link or file starts with its URL. A note shows its text.
         let mut lines = Vec::new();
-        for (row, snippet) in rows.iter().zip(&snippets) {
+        for row in &rows {
+            let one_line = row
+                .description
+                .as_deref()
+                .unwrap_or_default()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let snippet: String = one_line.chars().take(SAVED_TEXT_SEARCHED).collect();
             let saved = Timestamp::from_second(row.created_at)
                 .map_err(|error| error.to_string())?
                 .to_zoned_datetime(zone.clone())
@@ -492,21 +357,6 @@ impl Satchel {
             }
         }
         Ok(lines)
-    }
-
-    /// Overlapping passages of `PASSAGE` characters, each `PASSAGE_STEP` after the last. The last
-    /// passage ends at the end of the text.
-    pub(super) fn split_passages(chars: &[char]) -> Vec<String> {
-        let mut passages = Vec::new();
-        let mut start = 0;
-        loop {
-            let end = (start + PASSAGE).min(chars.len());
-            passages.push(chars[start..end].iter().collect::<String>());
-            if end == chars.len() {
-                return passages;
-            }
-            start += PASSAGE_STEP;
-        }
     }
 
     /// A text's words: lowercase, and longer than 2 characters.

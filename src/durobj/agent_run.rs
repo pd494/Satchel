@@ -3,15 +3,15 @@ use super::*;
 impl Satchel {
     // --- Agent run -------------------------------------------------------------------------------
 
-    /// Runs the model on the burst until it stops calling tools or reacts. Text that comes
-    /// with tool calls is ignored. The model writes its reply after it sees the results. A
-    /// tapback is the whole reply, and its text is empty.
+    /// Runs the model on the texts sent together until it stops calling tools or reacts. Text
+    /// that comes with tool calls is ignored. The model writes its reply after it sees the
+    /// results. A tapback is the whole reply, and its text is empty.
     pub(super) async fn run_agent(
         &self,
-        burst: &[UnansweredMessage],
-        message: &UnansweredMessage,
+        texts: &[UnansweredMessage],
         username: &str,
     ) -> Result<String> {
+        let message = texts.last().expect("a reply answers a text");
         let summary = self.summary()?;
         let through = summary.as_ref().map(|summary| summary.through);
         let chat = self.chat(through, Some(message.turn()))?;
@@ -23,14 +23,6 @@ impl Satchel {
             &self.prompt_context()?,
             &zone,
         )?;
-        let context_length_before_burst = context.len();
-        let saves = self.handle_burst(burst, message, &mut context).await?;
-        let saved = !matches!(saves, Saves::Nothing);
-        // Gemma texted after links it only had to save: "what's this one about?" about readable
-        // pages, and "got it, saved!".
-        if matches!(saves, Saves::Only) {
-            return self.finish(String::new(), burst, message, saved).await;
-        }
 
         // Satchel fetches and sends only the URLs the user sent in the chat, and saved URLs. A due
         // reminder is a user message, but the model wrote its note.
@@ -41,18 +33,6 @@ impl Satchel {
             }
             for link in Link::find_all(&row.content) {
                 user_urls.insert(link.url.to_string());
-            }
-        }
-
-        // `handle_burst` adds a `save` result when the burst has links or files. That text, a
-        // search result, and a due reminder's note are not the user's own words.
-        let mut read_untrusted =
-            message.is_reminder() || context.len() > context_length_before_burst;
-        // The user's own texts in this turn. A due reminder's note is not one.
-        let mut user_texts = Vec::new();
-        for text in burst {
-            if !text.is_reminder() {
-                user_texts.push(text.content.as_str());
             }
         }
 
@@ -109,32 +89,16 @@ impl Satchel {
             }
 
             let mut results = Vec::new();
-            let mut read_text_this_step = false;
             for call in &calls {
                 let refusal = match call {
-                    Ok(call) => {
-                        self.refusal(call, read_untrusted, &user_urls, &user_texts)
-                            .await?
-                    }
+                    Ok(call) => self.refusal(call, &user_urls)?,
                     Err(_) => None,
                 };
                 let result = match refusal {
                     Some(refusal) => ToolResult::Error(refusal),
-                    None => self.run_tool(call, burst, message, saved).await?,
+                    None => self.run_tool(call, message).await?,
                 };
-                let reads_text = match call {
-                    Ok(ToolCall::Search(_)) => true,
-                    Ok(ToolCall::Save { urls, .. }) => !urls.is_empty(),
-                    _ => false,
-                };
-                if reads_text && matches!(result, ToolResult::Done(_)) {
-                    read_text_this_step = true;
-                }
                 results.push(result);
-            }
-            // The model sees a search result, or a saved page's text, only in the next step.
-            if read_text_this_step {
-                read_untrusted = true;
             }
             // A `react` call ends the model's reply. A tapback means it has nothing to say.
             let failed = results
@@ -149,7 +113,7 @@ impl Satchel {
             Agent::push_results(&mut context, results);
         };
 
-        let text = self.finish(text, burst, message, saved).await?;
+        let text = text.trim().to_string();
         if !page_link_asked {
             return Ok(text);
         }
@@ -157,222 +121,47 @@ impl Satchel {
         Ok(format!("{text}\n{link}").trim().to_string())
     }
 
-    pub(super) async fn handle_burst(
-        &self,
-        burst: &[UnansweredMessage],
-        message: &UnansweredMessage,
-        context: &mut Vec<Value>,
-    ) -> Result<Saves> {
-        let texts: Vec<&str> = burst.iter().map(|text| text.content.as_str()).collect();
-        let links = Self::burst_links(&texts, message.is_reminder());
-        let burst_links = self.agent.save_or_read(&texts, links).await?;
-        let links_to_save = burst_links.to_save;
-        let links_to_read = burst_links.to_read;
-        let saved = !links_to_save.is_empty();
-        if !saved && links_to_read.is_empty() {
-            return Ok(Saves::Nothing);
-        }
-
-        let urls: Vec<String> = links_to_save
-            .iter()
-            .map(|link| link.url.to_string())
-            .collect();
-        let mut result = "Nothing saved.".to_string();
-        if saved {
-            let note = Self::burst_words(&texts, &links_to_read);
-            result = self
-                .embed_and_save(message.id, &urls, note.as_deref())
-                .await?
-                .into_text();
-            self.react(burst, Tapback::Like).await?;
-        }
-        let (read_text, images) = self.read_links(&links_to_read).await;
-        result += &read_text;
-        result += "\n\nAnswer every other question or request in the newest messages in text.";
-
-        Self::push_save_call(context, &urls, result, &images);
-        if !saved {
-            Ok(Saves::Nothing)
-        } else if burst_links.asks_more || !links_to_read.is_empty() {
-            Ok(Saves::AndMore)
-        } else {
-            Ok(Saves::Only)
-        }
-    }
-
-    /// The links Clef may keep. A reminder's links were saved before. A URL sent twice counts
-    /// once.
-    pub(super) fn burst_links(texts: &[&str], is_reminder: bool) -> Vec<Link> {
-        if is_reminder {
-            return Vec::new();
-        }
-        let mut seen = HashSet::new();
-        let mut links = Vec::new();
-        for text in texts {
-            for link in Link::find_all(text) {
-                if !link.suspicious && seen.insert(link.url.clone()) {
-                    links.push(link);
-                }
-            }
-        }
-        links
-    }
-
-    /// The user's words in the burst, without the URLs. They become each saved link's context.
-    /// A text with a link to read is skipped. Its words are a question about that link.
-    pub(super) fn burst_words(texts: &[&str], links_to_read: &[Link]) -> Option<String> {
-        let mut words = Vec::new();
-        for text in texts {
-            let (rest, urls) = Link::split(text);
-            let asks_about_a_link = links_to_read
-                .iter()
-                .any(|link| urls.contains(&link.url.to_string()));
-            if !rest.is_empty() && !asks_about_a_link {
-                words.push(rest);
-            }
-        }
-        if words.is_empty() {
-            None
-        } else {
-            Some(words.join("\n"))
-        }
-    }
-
-    /// Reads each link the user only asked about. Returns a line for each one, and the photos
-    /// among them.
-    pub(super) async fn read_links(&self, links: &[Link]) -> (String, Vec<(String, Vec<u8>)>) {
-        let mut text = String::new();
-        let mut images = Vec::new();
-        for link in links {
-            let media = Media::read(&link.url, None, &self.env, &self.agent).await;
-            if let Some((mime, bytes)) = media.image_or_video {
-                if mime.starts_with("image/") {
-                    images.push((mime, bytes));
-                }
-            }
-            text += &format!(
-                "\nNot saved, since the user only asked about it: {}: {}",
-                link.url, media.text
-            );
-        }
-        (text, images)
-    }
-
-    /// Adds a `save` call and its result to the context, as if the model had made the call.
-    /// The model then knows what was saved. The photos the user asked about follow.
-    pub(super) fn push_save_call(
-        context: &mut Vec<Value>,
-        urls: &[String],
-        result: String,
-        images: &[(String, Vec<u8>)],
-    ) {
-        let call =
-            json!({ "type": "tool_use", "id": "keep", "name": "save", "input": { "urls": urls } });
-        context.push(json!({ "role": "assistant", "content": [call] }));
-        Agent::push_results(context, vec![ToolResult::Done(result)]);
-        if !images.is_empty() {
-            let content: Vec<Value> = images
-                .iter()
-                .map(|(mime, bytes)| json!({ "type": "image", "source": { "type": "base64", "media_type": mime, "data": BASE64.encode(bytes) } }))
-                .collect();
-            context.push(json!({ "role": "user", "content": content }));
-        }
-    }
-
     pub(super) async fn run_tool(
         &self,
         call: &std::result::Result<ToolCall, String>,
-        burst: &[UnansweredMessage],
         message: &UnansweredMessage,
-        saved: bool,
     ) -> Result<ToolResult> {
         let call = match call {
             Ok(call) => call,
             Err(error) => return Ok(ToolResult::Error(error.clone())),
         };
         match call {
-            ToolCall::Save { urls, note } => {
-                // Clef saved the links it kept from the newest texts before the model ran. The
-                // model saves only a link that is saved, or one from the user text just before
-                // the newest texts, as in "is this legit? <link>" and then "ok save it". Gemma
-                // once saved a file name the user typed as a website.
-                let previous_query = "SELECT * FROM chat WHERE role = 'user' AND id < ? \
-                    ORDER BY id DESC LIMIT 1";
-                let previous_text: Vec<Row> = self
-                    .sql
-                    .exec(previous_query, Some(vec![burst[0].id.into()]))?
-                    .to_array()?;
-                let mut links_before_burst = HashSet::new();
-                for row in previous_text {
-                    for link in Link::find_all(&row.content) {
-                        links_before_burst.insert(link.url.to_string());
-                    }
-                }
-                for url in urls {
-                    if !self.is_known_url(url, &links_before_burst)? {
-                        return Ok(ToolResult::Error(format!(
-                            "{url} cannot be saved: it is not saved, and the user did not send it before these messages."
-                        )));
-                    }
-                }
-                self.embed_and_save(message.id, urls, note.as_deref()).await
-            }
+            ToolCall::Save { urls, note } => self.save(message.id, urls, note.as_deref()).await,
             ToolCall::React { emoji } => {
-                if !saved && !message.is_reminder() {
-                    self.react(burst, *emoji).await?;
+                if !message.is_reminder() {
+                    self.linq.react(&message.event_id, *emoji).await?;
                 }
                 Ok(ToolResult::Done("ok".to_string()))
             }
             ToolCall::Remind(remind) => self.remind(remind, message.id),
-            ToolCall::Search(search) => self.search(search, burst[0].turn()).await,
+            ToolCall::Search(search) => self.search(search, message.turn()).await,
             ToolCall::Cancel { id } => self.cancel(*id),
             ToolCall::Settings { key, value } => self.apply_setting(key, value),
             ToolCall::PageLink {} => Ok(ToolResult::Done(PAGE_LINK_ADDED.to_string())),
         }
     }
 
-    /// Why Satchel refuses `call`, if it does. Text the user did not write, such as a web page,
-    /// can ask for a call the user never wanted.
-    pub(super) async fn refusal(
+    /// Why Satchel refuses `call`, if it does. Saving fetches the URL. A made-up URL can carry
+    /// the user's data to another site.
+    pub(super) fn refusal(
         &self,
         call: &ToolCall,
-        read_untrusted: bool,
         user_urls: &HashSet<String>,
-        user_texts: &[&str],
     ) -> Result<Option<String>> {
-        // Saving fetches the URL. A made-up URL can carry the user's data to another site.
-        if let ToolCall::Save { urls, .. } = call {
-            for url in urls {
-                if !self.is_known_url(url, user_urls)? {
-                    return Ok(Some(format!(
-                        "{url} is not in the user's messages or saves. Save only URLs the user sent."
-                    )));
-                }
-            }
+        let ToolCall::Save { urls, .. } = call else {
             return Ok(None);
-        }
-        if !read_untrusted {
-            return Ok(None);
-        }
-
-        // After untrusted text, a change to settings or reminders runs only when the user's own
-        // texts ask for it. A new reminder is fine.
-        let change = match call {
-            ToolCall::Settings { key, value } if value.trim().is_empty() => {
-                format!("remove the setting {key}")
-            }
-            ToolCall::Settings { key, value } => format!("set {key} to \"{value}\""),
-            ToolCall::Cancel { id } => match self.reminder(*id)? {
-                Some(reminder) => format!("cancel the reminder \"{}\"", reminder.content),
-                None => return Ok(None),
-            },
-            ToolCall::Remind(remind) if remind.id.is_some() => {
-                format!("move the reminder \"{}\"", remind.note)
-            }
-            _ => return Ok(None),
         };
-        if user_texts.is_empty() || !self.agent.user_asks_for(user_texts, &change).await? {
-            return Ok(Some(NOT_ASKED.to_string()));
+        for url in urls {
+            if !self.is_known_url(url, user_urls)? {
+                return Ok(Some(format!(
+                    "{url} is not in the user's messages or saves. Save only URLs the user sent."
+                )));
+            }
         }
         Ok(None)
     }
@@ -411,54 +200,9 @@ impl Satchel {
         Ok(!found.is_empty())
     }
 
-    pub(super) async fn finish(
-        &self,
-        text: String,
-        burst: &[UnansweredMessage],
-        message: &UnansweredMessage,
-        saved: bool,
-    ) -> Result<String> {
-        // iMessage shows no HTML. Gemma once wrote a tapback as a `<button>` tag. A tag is a name
-        // and then a space, ">" or "/", with no "://" inside. "<3" and "<https://...>" stay.
-        let mut text = text;
-        let mut from = 0;
-        while let Some(found) = text[from..].find('<') {
-            let start = from + found;
-            let rest = &text[start + 1..];
-            let name_end = rest
-                .find(|c: char| !c.is_ascii_alphabetic() && c != '/')
-                .unwrap_or(rest.len());
-            let after_name = rest[name_end..].chars().next();
-            let is_tag = name_end > 0 && matches!(after_name, Some(' ' | '>' | '/'));
-            match (is_tag, rest.find('>')) {
-                (true, Some(len)) if !rest[..len].contains("://") => {
-                    text.replace_range(start..=start + 1 + len, "");
-                }
-                _ => from = start + 1,
-            }
-        }
-        let text = text.trim().to_string();
-        let tapback = serde_json::from_value::<Tapback>(text.clone().into());
-        let (Ok(emoji), false) = (tapback, message.is_reminder()) else {
-            return Ok(text);
-        };
-        if !saved {
-            self.react(burst, emoji).await?;
-        }
-        Ok(String::new())
-    }
-
     // --- Tools -----------------------------------------------------------------------------------
 
-    /// A tapback answers the whole burst. It goes on every text in it.
-    pub(super) async fn react(&self, burst: &[UnansweredMessage], emoji: Tapback) -> Result<()> {
-        for text in burst {
-            self.linq.react(&text.event_id, emoji).await?;
-        }
-        Ok(())
-    }
-
-    pub(super) async fn embed_and_save(
+    pub(super) async fn save(
         &self,
         message_id: i64,
         urls: &[String],

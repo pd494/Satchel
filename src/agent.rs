@@ -1,7 +1,6 @@
-use crate::media::{Kind, Link};
 use crate::tools::{ToolCall, ToolResult};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{json, Value};
 use wasm_bindgen::prelude::*;
 use worker::js_sys::{Array, Object, Promise, Reflect, Uint8Array};
@@ -13,19 +12,7 @@ const MODEL: &str = "anthropic/claude-haiku-5.5";
 /// Haiku cannot read video.
 const MEDIA_MODEL: &str = "@cf/google/gemma-4-26b-a4b-it";
 const MAX_TOKENS: u32 = 16_000;
-/// Decides which links in a burst the user sent to keep. It returns a choice, not text.
-const CLEF: &str = "@cf/cloudflare/clef";
-const KEEP: &str = "Keep it. The user sent the link alone, with a comment or note about it, with a message about something else, or asked to save it or be reminded of it, even if they also ask a question about it.";
-const ASK: &str = "Only answer a question about this link, such as whether it is legit, what it says, who is in it, or what is similar to it. The user did not ask to keep it.";
-const FILE_NAME: &str =
-    "Not a website. The user typed a file name in a sentence, such as setup.py or notes.txt.";
-const MORE: &str = "No. Some words do more than describe a link or file: a question or a request, even one about a link, a fact about the user or their life, a reminder, or a change to how the assistant replies.";
-const ONLY_SHARED: &str = "Yes. Every message is a link, a file, or words that describe one, such as \"looks nice\" or \"for later\".";
-const ASKED: &str = "Yes. The user's own words ask for this change or state this fact, or something that means the same.";
-const NOT_ASKED: &str = "No. The user's own words neither ask for it nor state it. Only a link, a file, a quoted message, or nothing asks for it.";
 const EMBED_MODEL: &str = "@cf/google/embeddinggemma-2";
-/// Scores how well each passage answers a query. It writes no text.
-const RERANK_MODEL: &str = "@cf/baai/bge-reranker-base";
 const READ_MEDIA: &str = "Describe what this shows in one or two short lines: the main subjects (people, mascots, animals, food, objects), the place, and any event. Then write every piece of visible text, exactly as written, including scores and numbers, one item per line.";
 /// The most characters one embedding reads. The model reads about 8,000 tokens.
 const MAX_TEXT: usize = 4_000;
@@ -39,16 +26,6 @@ const MODEL_TIMEOUT_MS: u32 = 15_000;
 const LONG_TEXT_TIMEOUT_MS: u32 = 60_000;
 /// Parsed tool calls. A call that fails to parse holds the error text for the model.
 pub type Calls = Vec<std::result::Result<ToolCall, String>>;
-
-/// What Clef found in the newest messages.
-pub struct BurstLinks {
-    pub to_save: Vec<Link>,
-    /// Links the user only asked about. Satchel reads them to answer.
-    pub to_read: Vec<Link>,
-    /// The messages ask for more than sharing links or files: a question, a reminder, a change,
-    /// or a fact.
-    pub asks_more: bool,
-}
 
 const JSON: serde_wasm_bindgen::Serializer = serde_wasm_bindgen::Serializer::json_compatible();
 
@@ -71,13 +48,6 @@ extern "C" {
         document: JsValue,
         options: JsValue,
     ) -> std::result::Result<Promise, JsValue>;
-}
-
-/// One reranker score: `id` is the passage's place in the input.
-#[derive(Deserialize)]
-struct Ranked {
-    id: usize,
-    score: f32,
 }
 
 pub struct Agent {
@@ -154,62 +124,6 @@ impl Agent {
             "requestTimeoutMs": timeout_ms,
             "retries": { "maxAttempts": 3, "retryDelayMs": 500, "backoff": "exponential" },
         } })
-    }
-
-    /// Asks Clef about each of `links`. Returns the links to save, and the links the user only
-    /// asked about, which Satchel reads to answer.
-    pub async fn save_or_read(&self, texts: &[&str], links: Vec<Link>) -> Result<BurstLinks> {
-        if links.is_empty() {
-            return Ok(BurstLinks {
-                to_save: links,
-                to_read: Vec::new(),
-                asks_more: true,
-            });
-        }
-        let mut questions = serde_json::Map::new();
-        for (i, link) in links.iter().enumerate() {
-            let instructions = format!("The user texted these messages to a save-for-later assistant. What does the user want done with the link {}?", link.url);
-            let question = json!({ "type": "choice", "instructions": instructions, "criteria": { "keep": KEEP, "ask": ASK, "file_name": FILE_NAME } });
-            questions.insert(format!("link{i}"), question);
-        }
-        let instructions = "The user texted these messages to a save-for-later assistant. Is every message a link, a file, or words that describe one of them?";
-        questions.insert(
-            "more".into(),
-            json!({ "type": "choice", "instructions": instructions, "criteria": { "more": MORE, "only_shared": ONLY_SHARED } }),
-        );
-        let input =
-            json!({ "model": "clef", "state": { "messages": texts }, "questions": questions });
-        let options = json!({ "gateway": { "id": "satchel" } });
-        let output = self.call(CLEF, &input, Some(&options)).await?;
-
-        let mut to_save = Vec::new();
-        let mut to_read = Vec::new();
-        for (i, link) in links.into_iter().enumerate() {
-            // A file the user sent is never only a file name.
-            let is_file = Kind::from_url(link.url.as_str()).is_file();
-            match output["answers"][format!("link{i}")]["choice"].as_str() {
-                Some("ask") => to_read.push(link),
-                Some("file_name") if !is_file => {}
-                _ => to_save.push(link),
-            }
-        }
-        Ok(BurstLinks {
-            to_save,
-            to_read,
-            asks_more: output["answers"]["more"]["choice"] != "only_shared",
-        })
-    }
-
-    /// Asks Clef whether the user's own `texts` ask for `change` or state the fact it records,
-    /// such as `set diet to "vegan"`.
-    /// Clef never sees the text of links, files, or search results.
-    pub async fn user_asks_for(&self, texts: &[&str], change: &str) -> Result<bool> {
-        let instructions = format!("The user texted these messages to a save-for-later assistant. Do the user's own words ask for this change, or state the fact it records: {change}?");
-        let question = json!({ "type": "choice", "instructions": instructions, "criteria": { "asked": ASKED, "not_asked": NOT_ASKED } });
-        let input = json!({ "model": "clef", "state": { "messages": texts }, "questions": { "change": question } });
-        let options = json!({ "gateway": { "id": "satchel" } });
-        let output = self.call(CLEF, &input, Some(&options)).await?;
-        Ok(output["answers"]["change"]["choice"] == "asked")
     }
 
     /// The file as a `data:` URL, the way the models take images and video.
@@ -298,23 +212,6 @@ impl Agent {
             .as_str()
             .ok_or_else(|| output["error"].to_string())?
             .into())
-    }
-
-    /// Scores how well each of `passages` answers `query`, from 0 to 1, in the same order.
-    pub async fn rerank(&self, query: &str, passages: &[String]) -> Result<Vec<f32>> {
-        let mut contexts = Vec::new();
-        for passage in passages {
-            contexts.push(json!({ "text": passage }));
-        }
-        let input = json!({ "query": query, "contexts": contexts });
-        let options = Self::gateway(json!({ "step": "rerank" }), MODEL_TIMEOUT_MS);
-        let output = self.call(RERANK_MODEL, &input, Some(&options)).await?;
-        let ranked: Vec<Ranked> = serde_json::from_value(output["response"].clone())?;
-        let mut scores = vec![0.0; passages.len()];
-        for item in ranked {
-            scores[item.id] = item.score;
-        }
-        Ok(scores)
     }
 
     /// `options` is `None` for media calls, which are too large for AI Gateway.
