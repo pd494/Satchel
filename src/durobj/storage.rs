@@ -27,22 +27,28 @@ impl Satchel {
 
     /// A change said before the stored one changes nothing. The same value keeps its first date.
     pub(super) fn change_setting(&self, change: &SettingChange, said_at: i64) -> Result<()> {
-        let (key, value) = match change {
+        let value = match change {
             SettingChange::TimeZone(zone) => {
-                let name = zone.iana_name().ok_or("the time zone has no IANA name")?;
-                ("time_zone", Some(name))
+                Some(zone.iana_name().ok_or("the time zone has no IANA name")?)
             }
-            SettingChange::Set { key, value } => (key.as_str(), Some(value.as_str())),
-            SettingChange::Remove { key } => (key.as_str(), None),
+            SettingChange::Set { value, .. } => Some(value.as_str()),
+            SettingChange::Remove { .. } => None,
         };
         let upsert_query = "INSERT INTO settings (key, value, said_at) VALUES (?, ?, ?) \
             ON CONFLICT (key) DO UPDATE SET value = excluded.value, said_at = excluded.said_at \
             WHERE excluded.said_at >= settings.said_at AND excluded.value IS NOT settings.value";
         self.sql.exec(
             upsert_query,
-            Some(vec![key.into(), value.into(), said_at.into()]),
+            Some(vec![change.key().into(), value.into(), said_at.into()]),
         )?;
+        if change.key() == "page" {
+            self.close_connections();
+        }
         Ok(())
+    }
+
+    pub(super) fn page_is_public(&self) -> Result<bool> {
+        Ok(self.setting("page")?.as_deref() == Some("public"))
     }
 
     /// Returns the pending reminder `id`, if there is one.
@@ -63,7 +69,8 @@ impl Satchel {
 
     /// Sets when saved item `id` fires and how it repeats. A `None` schedule ends the reminder.
     pub(super) fn set_reminder(&self, id: i64, schedule: Option<&Schedule>) -> Result<()> {
-        let update_query = "UPDATE saved SET due_at = ?, repeat = ?, until_at = ? WHERE id = ?";
+        let update_query =
+            "UPDATE saved SET due_at = ?, repeat = ?, until_at = ? WHERE id = ? RETURNING *";
         let (due_at, repeat, until_at) = schedule.map_or((None, None, None), |schedule| {
             (
                 Some(schedule.due_at),
@@ -71,15 +78,19 @@ impl Satchel {
                 schedule.until_at,
             )
         });
-        self.sql.exec(
-            update_query,
-            Some(vec![
-                due_at.into(),
-                repeat.into(),
-                until_at.into(),
-                id.into(),
-            ]),
-        )?;
+        let row = self
+            .sql
+            .exec(
+                update_query,
+                Some(vec![
+                    due_at.into(),
+                    repeat.into(),
+                    until_at.into(),
+                    id.into(),
+                ]),
+            )?
+            .one()?;
+        self.send_to_connections(row);
         Ok(())
     }
 
@@ -104,6 +115,16 @@ impl Satchel {
 
     pub(super) fn hash(token: &str) -> String {
         URL_SAFE_NO_PAD.encode(Sha256::digest(token.as_bytes()))
+    }
+
+    pub(super) fn has_session(&self, session: &str) -> Result<bool> {
+        let select_query =
+            "SELECT expires_at FROM sessions WHERE token_hash = ? AND expires_at > unixepoch()";
+        let found: Vec<serde_json::Value> = self
+            .sql
+            .exec(select_query, Some(vec![Self::hash(session).into()]))?
+            .to_array()?;
+        Ok(!found.is_empty())
     }
 
     pub(super) fn summary(&self) -> Result<Option<Summary>> {
@@ -200,24 +221,32 @@ impl Satchel {
         item: &Media,
         context: Option<&str>,
         vector: Option<Vec<u8>>,
-    ) -> Result<Saved> {
+    ) -> Result<i64> {
         let insert_query =
             "INSERT INTO saved (message_id, media, content, title, context, description, vector, \
-            image) VALUES (?, ?, ?, ?, ?, ?, ?, ?) \
+            image, image_ratio) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) \
             ON CONFLICT (content) DO UPDATE SET message_id = excluded.message_id, \
             title = COALESCE(excluded.title, title), \
             context = COALESCE(excluded.context, context), \
             description = COALESCE(excluded.description, description), \
             vector = COALESCE(excluded.vector, vector), \
-            image = COALESCE(excluded.image, image) \
+            image = COALESCE(excluded.image, image), \
+            image_ratio = COALESCE(excluded.image_ratio, image_ratio) \
             RETURNING *";
-        let image = match &item.image_or_video {
+        let (image, image_ratio) = match &item.image_or_video {
             Some((mime, jpeg)) if mime == "image/jpeg" && jpeg.len() <= MAX_IMAGE_BYTES => {
-                Some(jpeg.clone())
+                let ratio = match imagesize::blob_size(jpeg) {
+                    Ok(size) if size.width > 0 && size.height > 0 => {
+                        Some(size.width as f64 / size.height as f64)
+                    }
+                    _ => None,
+                };
+                (Some(jpeg.clone()), ratio)
             }
-            _ => None,
+            _ => (None, None),
         };
-        self.sql
+        let row: Saved = self
+            .sql
             .exec(
                 insert_query,
                 Some(vec![
@@ -229,8 +258,32 @@ impl Satchel {
                     item.text.as_str().into(),
                     vector.into(),
                     image.into(),
+                    image_ratio.into(),
                 ]),
             )?
-            .one()
+            .one()?;
+        let id = row.id;
+        self.send_to_connections(row);
+        Ok(id)
+    }
+
+    pub(super) fn page_items(&self) -> Result<Vec<Saved>> {
+        let select_query = format!(
+            "SELECT id, media, content, title, context, \
+            substr(description, 1, {PAGE_DESCRIPTION_CHARS}) AS description, created_at, due_at, \
+            image_ratio, NULL AS vector FROM saved \
+            WHERE due_at IS NOT NULL OR vector IS NOT NULL \
+            ORDER BY created_at DESC, id DESC LIMIT {PAGE_SIZE}"
+        );
+        self.sql.exec(&select_query, None)?.to_array()
+    }
+
+    pub(super) fn saved_image(&self, id: i64) -> Result<Option<Vec<u8>>> {
+        let select_query = "SELECT image FROM saved WHERE id = ?";
+        let mut rows: Vec<Image> = self
+            .sql
+            .exec(select_query, Some(vec![id.into()]))?
+            .to_array()?;
+        Ok(rows.pop().and_then(|row| row.image))
     }
 }
