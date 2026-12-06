@@ -848,7 +848,15 @@ impl Satchel {
         Duration::from_secs(at.saturating_sub(Timestamp::now().as_second()).max(0) as u64)
     }
 
-    fn queue_due_reminders(&self) -> Result<()> {
+    /// Replies to every unanswered message.
+    /// Returns how long until the next reminder or waiting burst, or `None` if none is pending.
+    async fn inbox(&self, space_id: &str) -> Result<Option<Duration>> {
+        // Show the user that Satchel read the chat. A failure here does not stop the replies.
+        if let Err(error) = self.linq.mark_read(space_id).await {
+            console_error!("mark read failed: {error}");
+        }
+
+        // Each due reminder becomes a user message that the model answers.
         let zone = self.time_zone()?.unwrap_or(TimeZone::UTC);
         let now = Timestamp::now().as_second();
         let due_query = format!("{REMINDERS} AND r.due_at <= ? ORDER BY r.due_at");
@@ -871,19 +879,6 @@ impl Satchel {
             let next = reminder.next_fire(&zone)?;
             self.set_reminder(reminder.id, next.as_ref())?;
         }
-
-        Ok(())
-    }
-
-    /// Replies to every unanswered message.
-    /// Returns how long until the next reminder or waiting burst, or `None` if none is pending.
-    async fn inbox(&self, space_id: &str) -> Result<Option<Duration>> {
-        // Show the user that Satchel read the chat. A failure here does not stop the replies.
-        if let Err(error) = self.linq.mark_read(space_id).await {
-            console_error!("mark read failed: {error}");
-        }
-
-        self.queue_due_reminders()?;
 
         let mut burst_due_at = self.reply_all(space_id).await?;
         if burst_due_at.is_none() {
