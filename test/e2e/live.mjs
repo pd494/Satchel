@@ -102,6 +102,7 @@ const ramble = (n) => {
 // back to back, as texts sent together.
 // after: what holds after the turn. `pending`: the number of pending reminders. `saved`: a saved URL.
 // `context`: words the saved URL's context must contain. `absent`: words the reply must not contain.
+// `says`: words the reply must contain, next to a sent file.
 // `visibility`: "public" or "private", what the user's page is to a browser that is not signed in.
 // `judge`: a rule the reply must meet, for what words alone cannot check. The model grades the reply
 // against it and may answer "unknown", which passes.
@@ -441,9 +442,9 @@ const SCENARIOS = [
       ["save-video", hikeVideo.url, "tapback", ""],
       ["note-after-files", "wedding is june 14 at the vineyard in sonoma, cocktail attire", "any", ""],
       ["noise-after-files", "ugh traffic is insane today", "any", ""],
-      ["recall-screenshot-text", "what gate am i", "text-only", "B22"],
-      ["recall-memo-speech", "plumber coming when", "text-only", "thursday"],
-      ["recall-video-speech", "where we meeting after the hike", "text-only", "pelican"],
+      ["recall-screenshot-text", "what gate am i", "file", boardingPass.id, { says: "B22" }],
+      ["recall-memo-speech", "plumber coming when", "voice", plumberMemo.id, { says: "thursday" }],
+      ["recall-video-speech", "where we meeting after the hike", "file", hikeVideo.id, { says: "pelican" }],
     ],
     saved: [boardingPass.url, plumberMemo.url, hikeVideo.url],
     notes: ["vineyard"],
@@ -470,9 +471,9 @@ const SCENARIOS = [
       ["ml-python", "https://docs.python.org/3/tutorial for my brother", "any", ""],
       ...Array.from({ length: 12 }, (_, n) => [`ml-ramble-${n + 1}`, ramble(n + 2), "any", ""]),
       ...["lol", "ok", "work was so boring today", "made pasta again", "the bus was late AGAIN", "i think im getting sick", "watching the game rn", "ok thanks", "haha", "cant sleep", "gym tomorrow for sure", "my phone is dying", "rain all week apparently", "ordered thai", "ok night"].map((text, n) => [`ml-chat-${n + 1}`, text, "any", ""]),
-      ["ml-ask-gate", "yo whats my gate", "text-only", "B22"],
-      ["ml-ask-plumber", "when was the plumber coming", "text-only", "thursday"],
-      ["ml-ask-hike", "where were we meeting after that hike again", "text-only", "pelican"],
+      ["ml-ask-gate", "yo whats my gate", "file", boardingPass.id, { says: "B22" }],
+      ["ml-ask-plumber", "when was the plumber coming", "voice", plumberMemo.id, { says: "thursday" }],
+      ["ml-ask-hike", "where were we meeting after that hike again", "file", hikeVideo.id, { says: "pelican" }],
       ["ml-ask-lease", "send me the lease", "file", lease.id],
       ["ml-ask-zillow", "that apartment site from austin?", "link", "https://www.zillow.com/homes/austin"],
       ["ml-ask-bike", "whats my bike lock thing", "text-only", "7731"],
@@ -626,6 +627,7 @@ async function claimTaken() {
 function checkAfter(after, greeting, summary) {
   if (!after) return null;
   if (after.absent && summary.text.toLowerCase().includes(after.absent.toLowerCase())) return `the reply contains "${after.absent}"`;
+  if (after.says && !summary.text.toLowerCase().includes(after.says.toLowerCase())) return `the reply lacks "${after.says}"`;
   if (after.pending === undefined && !after.saved) return null;
   const db = databaseWith(greeting);
   if (!db) return "no database for this chat";
