@@ -1,7 +1,7 @@
 use super::*;
 
 impl Satchel {
-    // --- Agent run -------------------------------------------------------------------------------
+    // --- Harness ---------------------------------------------------------------------------------
 
     /// Runs the model on the texts sent together until it stops calling tools or reacts. Text
     /// that comes with tool calls is ignored. The model writes its reply after it sees the
