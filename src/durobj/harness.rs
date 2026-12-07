@@ -250,8 +250,8 @@ impl Satchel {
             let local_date = Timestamp::now().to_zoned_datetime(zone.clone()).date();
             if utc_date != local_date {
                 return Ok(ToolResult::Error(format!(
-                "the time zone is saved, but `at` was worked out from UTC. {} Work out `at` again from this time and call remind again.",
-                    Self::now_line(Some(zone))?
+                "the time zone is saved, but `at` was worked out from UTC. Now: {}. Work out `at` again from this time and call remind again.",
+                    Self::time_and_turn(now, zone, None)?
                 )));
             }
         }
@@ -279,8 +279,8 @@ impl Satchel {
                 format!(
                     "ok, moved the \"{}\" reminder from {} to {}. Tell the user you changed it.",
                     old.content,
-                    Self::local_time(old.schedule.due_at, &zone)?,
-                    Self::local_time(remind.schedule.due_at, &zone)?
+                    Self::time_and_turn(old.schedule.due_at, &zone, None)?,
+                    Self::time_and_turn(remind.schedule.due_at, &zone, None)?
                 )
             }
             None if remind.id.is_some() => {
@@ -311,7 +311,10 @@ impl Satchel {
         };
         self.change_setting(&change, Timestamp::now().as_second())?;
         let reply = match &change {
-            SettingChange::TimeZone(zone) => format!("ok. {}", Self::now_line(Some(zone))?),
+            SettingChange::TimeZone(zone) => {
+                let now = Self::time_and_turn(Timestamp::now().as_second(), zone, None)?;
+                format!("ok. Now: {now}.")
+            }
             SettingChange::Set { .. } => "ok".to_string(),
             SettingChange::Remove { key } => format!("ok, removed {key}"),
         };

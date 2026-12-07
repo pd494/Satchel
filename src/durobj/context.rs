@@ -25,24 +25,26 @@ impl Satchel {
         }
 
         // The time and the pending reminders sit after the newest messages.
-        let mut now = Self::now_line(time_zone.as_ref())?;
+        let now_second = Timestamp::now().as_second();
+        let mut now = format!("Now: {}.", Self::time_and_turn(now_second, &zone, None)?);
+        if time_zone.is_none() {
+            now.push_str(" The user's time zone is unknown.");
+        }
         let reminders_query = format!("{SELECT_REMINDERS} ORDER BY r.due_at");
         let reminders: Vec<Reminder> = self.sql.exec(&reminders_query, None)?.to_array()?;
         if !reminders.is_empty() {
             now.push_str("\nPending reminders:");
             for reminder in reminders {
                 let schedule = &reminder.schedule;
-                // The same form as `at`, so a move can copy the date and change the time.
-                let mut when = Timestamp::from_second(schedule.due_at)
-                    .map_err(|error| error.to_string())?
-                    .to_zoned_datetime(zone.clone())
-                    .strftime("%a %Y-%m-%dT%H:%M:%S")
-                    .to_string();
+                let mut when = Self::time_and_turn(schedule.due_at, &zone, None)?;
                 if let Some(repeat) = schedule.repeat {
                     when.push_str(&format!(", repeat {repeat}"));
                 }
                 if let Some(until_at) = schedule.until_at {
-                    when.push_str(&format!(", until {}", Self::local_time(until_at, &zone)?));
+                    when.push_str(&format!(
+                        ", until {}",
+                        Self::time_and_turn(until_at, &zone, None)?
+                    ));
                 }
                 now.push_str(&format!(
                     "\n- id {}: \"{}\" ({when})",
@@ -54,30 +56,30 @@ impl Satchel {
         Ok(context)
     }
 
-    pub(super) fn now_line(time_zone: Option<&TimeZone>) -> Result<String> {
-        let now = Timestamp::now().to_zoned_datetime(time_zone.cloned().unwrap_or(TimeZone::UTC));
-        let mut line = format!("Now: {}.", now.strftime("%A, %Y-%m-%d %H:%M:%S in %Q"));
-        if time_zone.is_none() {
-            line.push_str(" The user's time zone is unknown.");
-        }
-        Ok(line)
-    }
-
-    pub(super) fn local_time(at: i64, zone: &TimeZone) -> Result<String> {
-        Ok(Timestamp::from_second(at)
+    pub(super) fn time_and_turn(at: i64, zone: &TimeZone, row: Option<&Row>) -> Result<String> {
+        let time = Timestamp::from_second(at)
             .map_err(|error| error.to_string())?
             .to_zoned_datetime(zone.clone())
-            .strftime("%a %b %-d %-I:%M %p %Z")
-            .to_string())
+            .strftime("%a %Y-%m-%dT%H:%M:%S %Q")
+            .to_string();
+        let Some(row) = row else {
+            return Ok(time);
+        };
+        let who = match row.role {
+            Role::User => "user",
+            Role::Assistant => "Satchel",
+        };
+        let one_line = row.content.split_whitespace().collect::<Vec<_>>().join(" ");
+        if one_line.is_empty() {
+            return Ok(format!("- {time}, {who}: (tapback)"));
+        }
+        Ok(format!("- {time}, {who}: {one_line}"))
     }
 
     pub(super) fn settings_text(settings: &[Setting], zone: &TimeZone) -> Result<String> {
         let mut lines = Vec::new();
         for setting in settings {
-            let said = Timestamp::from_second(setting.said_at)
-                .map_err(|error| error.to_string())?
-                .to_zoned_datetime(zone.clone())
-                .strftime("%Y-%m-%d");
+            let said = Self::time_and_turn(setting.said_at, zone, None)?;
             lines.push(format!(
                 "- {}: {} (said {said})",
                 setting.key, setting.value
@@ -87,23 +89,6 @@ impl Satchel {
             return Ok("None yet.".to_string());
         }
         Ok(lines.join("\n"))
-    }
-
-    pub(super) fn transcript_line(row: &Row, zone: &TimeZone) -> Result<String> {
-        let sent = Timestamp::from_second(row.created_at)
-            .map_err(|error| error.to_string())?
-            .to_zoned_datetime(zone.clone())
-            .strftime("%a %b %-d %Y %-I:%M %p")
-            .to_string();
-        let who = match row.role {
-            Role::User => "user",
-            Role::Assistant => "Satchel",
-        };
-        let one_line = row.content.split_whitespace().collect::<Vec<_>>().join(" ");
-        if one_line.is_empty() {
-            return Ok(format!("- {sent}, {who}: (tapback)"));
-        }
-        Ok(format!("- {sent}, {who}: {one_line}"))
     }
 
     // --- Compaction ------------------------------------------------------------------------------
@@ -143,7 +128,7 @@ impl Satchel {
         let zone = self.time_zone()?.unwrap_or(TimeZone::UTC);
         let mut transcript = Vec::new();
         for row in &messages_before_compaction {
-            transcript.push(Self::transcript_line(row, &zone)?);
+            transcript.push(Self::time_and_turn(row.created_at, &zone, Some(row))?);
         }
         let input = format!(
             "Summary so far:\n{}\n\nUser settings:\n{}\n\nNew messages:\n{}",
@@ -278,7 +263,7 @@ impl Satchel {
                 .exec(turn_query, Some(vec![hit.turn.0.into()]))?
                 .to_array()?;
             for row in whole_turn {
-                lines.push(Self::transcript_line(&row, zone)?);
+                lines.push(Self::time_and_turn(row.created_at, zone, Some(&row))?);
             }
             if shown_turns.len() == CHAT_HITS {
                 break;
@@ -324,11 +309,7 @@ impl Satchel {
                 .collect::<Vec<_>>()
                 .join(" ");
             let snippet: String = one_line.chars().take(SAVED_TEXT_SEARCHED).collect();
-            let saved = Timestamp::from_second(row.created_at)
-                .map_err(|error| error.to_string())?
-                .to_zoned_datetime(zone.clone())
-                .strftime("%a %b %-d %Y")
-                .to_string();
+            let saved = Self::time_and_turn(row.created_at, zone, None)?;
             if row.media == "note" {
                 lines.push(format!("- note, saved {saved}: {snippet}"));
             } else {
