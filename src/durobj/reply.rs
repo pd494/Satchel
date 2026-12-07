@@ -62,56 +62,46 @@ impl Satchel {
             };
             // A text that arrived while this alarm ran waits out its own debounce.
             let reply_due = newest_message.created_at + DEBOUNCE;
-            if !newest_message.alone() && reply_due > Timestamp::now().as_second() {
+            if !newest_message.is_reminder() && reply_due > Timestamp::now().as_second() {
                 break;
             }
 
-            // Count this attempt before the run, on every text. A crash mid-run
-            // still counts toward `MAX_ATTEMPTS`, and a new text does not restart the count.
-            let last_try = messages_to_answer
-                .iter()
-                .any(|sent| sent.attempts >= MAX_ATTEMPTS);
-            let attempt_query = "UPDATE messages SET attempts = attempts + 1 \
-                WHERE role = 'user' AND sent = 0 AND id <= ?";
-            self.sql
-                .exec(attempt_query, Some(vec![newest_message.id.into()]))?;
-
-            // Get the reply: the stored one, a last-try fallback, or a new one from the model.
-            // A new reply is stored before it is sent, and the earlier texts are marked answered.
-            let text = match &newest_message.response {
-                Some(text) => text.clone(),
-                None => {
-                    let text = if last_try && newest_message.is_reminder() {
+            // Get the reply from the model. If the run fails, a due reminder sends its own text,
+            // and other texts get `SORRY`.
+            let username = Usernames::username(&self.env, &self.user_do_id(), None).await?;
+            self.show_typing(space_id, true).await;
+            let reply = match username {
+                Some(username) => self.run_agent(&messages_to_answer, &username).await,
+                None => self.onboard(&messages_to_answer, newest_message).await,
+            };
+            let text = match reply {
+                Ok(text) => text,
+                Err(error) => {
+                    console_error!("reply failed: {error}");
+                    if newest_message.is_reminder() {
                         newest_message.content.clone()
-                    } else if last_try {
-                        SORRY.to_string()
                     } else {
-                        let username =
-                            Usernames::username(&self.env, &self.user_do_id(), None).await?;
-                        self.show_typing(space_id, true).await;
-                        let reply = match username {
-                            Some(username) => self.run_agent(&messages_to_answer, &username).await,
-                            None => self.onboard(&messages_to_answer, newest_message).await,
-                        };
-                        if !matches!(&reply, Ok(text) if !text.is_empty()) {
-                            self.show_typing(space_id, false).await;
-                        }
-                        reply?
-                    };
-                    let earlier_query =
-                        "UPDATE messages SET sent = 1 WHERE role = 'user' AND sent = 0 AND id < ?";
-                    self.sql
-                        .exec(earlier_query, Some(vec![newest_message.id.into()]))?;
-                    let insert_query =
-                        "INSERT INTO messages (role, reply_to, content) VALUES ('assistant', ?, ?)";
-                    let values = vec![
-                        newest_message.event_id.as_str().into(),
-                        text.as_str().into(),
-                    ];
-                    self.sql.exec(insert_query, Some(values))?;
-                    text
+                        SORRY.to_string()
+                    }
                 }
             };
+            if text.is_empty() {
+                self.show_typing(space_id, false).await;
+            }
+
+            // Mark the texts answered and store the reply before it is sent. A failed send is
+            // not tried again.
+            let answered_query =
+                "UPDATE messages SET sent = 1 WHERE role = 'user' AND sent = 0 AND id <= ?";
+            self.sql
+                .exec(answered_query, Some(vec![newest_message.id.into()]))?;
+            let insert_query =
+                "INSERT INTO messages (role, reply_to, content) VALUES ('assistant', ?, ?)";
+            let values = vec![
+                newest_message.event_id.as_str().into(),
+                text.as_str().into(),
+            ];
+            self.sql.exec(insert_query, Some(values))?;
 
             // Split the reply into Linq parts: the text, then each URL once. Linq requires a link
             // or media part to be the only part.
@@ -131,26 +121,10 @@ impl Satchel {
                 };
                 parts.push(part);
             }
-
-            // Send each part. Mark the reply sent if the send worked, or if this was the last
-            // try. An unsent reply is sent again on the next `inbox`.
-            let mut sent = Ok(());
             for (i, part) in parts.into_iter().enumerate() {
                 let part_id = format!("{}:{i}", newest_message.event_id);
-                sent = self.linq.send(space_id, &part_id, part).await;
-                if sent.is_err() {
-                    break;
-                }
+                self.linq.send(space_id, &part_id, part).await?;
             }
-            if sent.is_ok() || last_try {
-                let sent_query =
-                    "UPDATE messages SET sent = 1 WHERE event_id = ?1 OR reply_to = ?1";
-                self.sql.exec(
-                    sent_query,
-                    Some(vec![newest_message.event_id.as_str().into()]),
-                )?;
-            }
-            sent?;
         }
 
         // With every text answered, compact.

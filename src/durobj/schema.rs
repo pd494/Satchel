@@ -7,13 +7,13 @@ use worker::Result;
 
 // `messages`: every text the user sent and every reply. `sent` on a user message means it was
 // answered, by its own reply or a later one.
-// +----+-----------+------------------+----------+----------+----------+------+------------+
-// | id | role      | content          | event_id | reply_to | attempts | sent | created_at |
-// +----+-----------+------------------+----------+----------+----------+------+------------+
-// | 1  | user      | "what was that…" | evt_1    | NULL     | 1        | 1    | 1761600000 |
-// +----+-----------+------------------+----------+----------+----------+------+------------+
-// | 2  | assistant | "Sunset Lofts…"  | NULL     | evt_1    | 0        | 1    | 1761600002 |
-// +----+-----------+------------------+----------+----------+----------+------+------------+
+// +----+-----------+------------------+----------+----------+------+------------+
+// | id | role      | content          | event_id | reply_to | sent | created_at |
+// +----+-----------+------------------+----------+----------+------+------------+
+// | 1  | user      | "what was that…" | evt_1    | NULL     | 1    | 1761600000 |
+// +----+-----------+------------------+----------+----------+------+------------+
+// | 2  | assistant | "Sunset Lofts…"  | NULL     | evt_1    | 0    | 1761600002 |
+// +----+-----------+------------------+----------+----------+------+------------+
 pub const CREATE_MESSAGES: &str = r#"
 CREATE TABLE IF NOT EXISTS messages (
     id         INTEGER PRIMARY KEY,
@@ -21,7 +21,6 @@ CREATE TABLE IF NOT EXISTS messages (
     content    TEXT NOT NULL,
     event_id   TEXT UNIQUE,
     reply_to   TEXT UNIQUE REFERENCES messages(event_id),
-    attempts   INTEGER NOT NULL DEFAULT 0,
     sent       INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL DEFAULT (unixepoch()),
     CHECK ((role = 'user') = (event_id IS NOT NULL)),
@@ -34,11 +33,7 @@ pub struct UnansweredMessage {
     pub id: i64,
     pub event_id: String,
     pub content: String,
-    /// Runs started so far.
-    pub attempts: i64,
     pub created_at: i64,
-    /// The stored reply that failed to send, if any.
-    pub response: Option<String>,
 }
 
 impl UnansweredMessage {
@@ -48,10 +43,6 @@ impl UnansweredMessage {
 
     pub fn is_reminder(&self) -> bool {
         self.event_id.starts_with(REMINDER_EVENT_PREFIX)
-    }
-
-    pub fn alone(&self) -> bool {
-        self.response.is_some() || self.is_reminder()
     }
 }
 

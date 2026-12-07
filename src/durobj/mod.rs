@@ -228,9 +228,6 @@ const SUMMARY_MAX_CHARS: usize = 2_400;
 
 const KEEP_RECENT: usize = 10;
 
-/// Runs before a message gets `SORRY` instead.
-const MAX_ATTEMPTS: i64 = 3;
-
 const SORRY: &str = "I couldn't save that. Send it again if you want it saved.";
 
 const REMINDER_EVENT_PREFIX: &str = "reminder:";

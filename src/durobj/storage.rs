@@ -125,7 +125,6 @@ impl Satchel {
         Ok(())
     }
 
-    /// Marks the user message `event_id` and its reply, if any, as sent.
     /// Returns the messages in the turns after `after`, up to and including `up_to`, oldest
     /// first. `None` leaves that side open.
     pub(super) fn chat(&self, after: Option<Turn>, up_to: Option<Turn>) -> Result<Vec<Row>> {
@@ -180,16 +179,14 @@ impl Satchel {
     }
 
     /// The unanswered messages one reply answers, oldest first: the texts sent together. A due
-    /// reminder, or a stored reply that failed to send, is a turn of its own.
+    /// reminder is a turn of its own.
     pub(super) fn get_messages_to_answer(&self) -> Result<Vec<UnansweredMessage>> {
-        let select_query = "SELECT u.id, u.event_id, u.content, u.attempts, u.created_at, \
-            a.content AS response \
-            FROM messages AS u LEFT JOIN messages AS a ON a.reply_to = u.event_id \
-            WHERE u.role = 'user' AND u.sent = 0 ORDER BY u.id";
+        let select_query = "SELECT id, event_id, content, created_at FROM messages \
+            WHERE role = 'user' AND sent = 0 ORDER BY id";
         let unanswered: Vec<UnansweredMessage> = self.sql.exec(select_query, None)?.to_array()?;
         let mut turn = Vec::new();
         for message in unanswered {
-            if message.alone() {
+            if message.is_reminder() {
                 if turn.is_empty() {
                     turn.push(message);
                 }
