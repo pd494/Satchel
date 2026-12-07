@@ -92,6 +92,9 @@ const ramble = (n) => {
   return sentences.join(". ");
 };
 
+// About 2,800 tokens of chatter. 40 of them push the saves past the 80,000-token recent chat.
+const longRamble = (n) => [0, 1, 2, 3, 4, 5].map((k) => ramble(2 + ((n * 6 + k) % 18))).join(". ");
+
 // A case is [name, message, expected kind, needle, after]. Names are unique across scenarios.
 // tapback: a reaction and no text. text-only: text, no reaction, no file. text: text and no file,
 // with or without the 👍 that every saved link gets. any: any reply.
@@ -486,6 +489,47 @@ const SCENARIOS = [
       ["ml-ask-brother", "what did i send for my brother", "link", "https://docs.python.org/3/tutorial"],
     ],
     saved: ["https://www.zillow.com/homes/austin", lease.url, photo.url, boardingPass.url, plumberMemo.url, hikeVideo.url, pin.url, BOOK, "https://docs.python.org/3/tutorial"],
+    notes: null,
+  },
+  {
+    name: "overload",
+    intent: "A user saves many things, then chats past the recent-chat limit. The saves are only reachable by searching. Then come vague questions.",
+    cases: [
+      ["ov-zillow", "found a place in austin https://www.zillow.com/homes/austin", "any", ""],
+      ["ov-zillow-denver", "this one in denver too https://www.zillow.com/homes/denver", "any", ""],
+      ["ov-craigslist", "sf option https://sfbay.craigslist.org/search/apa", "any", ""],
+      ["ov-lease", lease.url, "any", ""],
+      ["ov-receipt", photo.url, "any", ""],
+      ["ov-bike-lock", "remember my bike lock combo is 7731", "any", ""],
+      ["ov-gym-locker", "remember my gym locker is 2290", "any", ""],
+      ["ov-door-code", "save this: door code at marcus's building is 8812", "any", ""],
+      ["ov-mom-garage", "save this: moms garage code is 4410", "any", ""],
+      ["ov-boarding", boardingPass.url, "any", ""],
+      ["ov-plumber", plumberMemo.url, "any", ""],
+      ["ov-hike", hikeVideo.url, "any", ""],
+      ["ov-bakery", pin.url, "any", ""],
+      ["ov-rust", `${BOOK} for when i finally learn rust`, "any", ""],
+      ["ov-python", "https://docs.python.org/3/tutorial for my brother", "any", ""],
+      ["ov-go", "https://go.dev/tour for me later", "any", ""],
+      ["ov-sister", "my sister keeps talking about this cabin she loved in tahoe called moonbeam lodge, she wants all of us to go this summer", "any", ""],
+      ["ov-landlord", "my landlord greg still hasnt fixed the heater lol", "any", ""],
+      ...Array.from({ length: 40 }, (_, n) => [`ov-ramble-${n + 1}`, longRamble(n), "any", ""]),
+      ["ov-ask-gate", "yo whats my gate", "file", boardingPass.id, { says: "B22" }],
+      ["ov-ask-plumber", "when was the plumber coming", "voice", plumberMemo.id, { says: "thursday" }],
+      ["ov-ask-hike", "where were we meeting after that hike again", "file", hikeVideo.id, { says: "pelican" }],
+      ["ov-ask-lease", "send me the lease", "file", lease.id],
+      ["ov-ask-austin", "that apartment site from austin?", "link", "https://www.zillow.com/homes/austin"],
+      ["ov-ask-denver", "and the denver one", "link", "https://www.zillow.com/homes/denver"],
+      ["ov-ask-bike", "whats my bike lock thing", "text-only", "7731"],
+      ["ov-ask-keypad", "the keypad number for my buddy's apartment?", "text-only", "8812"],
+      ["ov-ask-receipt", "send me that receipt pic from the movers", "file", photo.id],
+      ["ov-ask-tahoe", "what was the tahoe place my sis wanted to go to", "text-only", "moonbeam"],
+      ["ov-ask-landlord", "whats my landlords name again", "text-only", "greg"],
+      ["ov-ask-bakery", "send me the bakery spot", "file", pin.id],
+      ["ov-ask-rust", "the rust thing i sent a while back", "link", BOOK],
+      ["ov-ask-brother", "what did i send for my brother", "link", "https://docs.python.org/3/tutorial"],
+    ],
+    saved: ["https://www.zillow.com/homes/austin", "https://www.zillow.com/homes/denver", "https://sfbay.craigslist.org/search/apa", lease.url, photo.url, boardingPass.url, plumberMemo.url, hikeVideo.url, pin.url, BOOK, "https://docs.python.org/3/tutorial", "https://go.dev/tour"],
     notes: null,
   },
   {
