@@ -103,9 +103,12 @@ impl Satchel {
 
         self.save_user_message(&event_id, &text)?;
         let debounced = Timestamp::now().as_second() + DEBOUNCE;
-        let wake_at = self.next_due()?.unwrap_or(debounced).min(debounced);
+        let wake_at = self
+            .get_next_reminder_at()?
+            .unwrap_or(debounced)
+            .min(debounced);
         storage.put(SPACE_ID_KEY, &space_id).await?;
-        storage.set_alarm(Self::until(wake_at)).await?;
+        storage.set_alarm(Self::wait_until(wake_at)).await?;
         Response::ok("ok")
     }
 

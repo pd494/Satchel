@@ -56,7 +56,7 @@ impl Satchel {
     }
 
     /// Returns when the soonest pending reminder is due.
-    pub(super) fn next_due(&self) -> Result<Option<i64>> {
+    pub(super) fn get_next_reminder_at(&self) -> Result<Option<i64>> {
         let select_query = "SELECT min(due_at) AS due_at FROM saved WHERE due_at IS NOT NULL";
         Ok(self.sql.exec(select_query, None)?.one::<NextDue>()?.due_at)
     }
@@ -185,13 +185,25 @@ impl Satchel {
         self.sql.exec(&select_query, Some(values))?.to_array()
     }
 
-    /// Returns every user message that is not answered yet, oldest first.
-    pub(super) fn unanswered(&self) -> Result<Vec<UnansweredMessage>> {
+    /// The unanswered messages one reply answers, oldest first: the texts sent together. A due
+    /// reminder, or a stored reply that failed to send, is a turn of its own.
+    pub(super) fn get_messages_to_answer(&self) -> Result<Vec<UnansweredMessage>> {
         let select_query = "SELECT u.id, u.event_id, u.content, u.attempts, u.created_at, \
             a.content AS response \
             FROM messages AS u LEFT JOIN messages AS a ON a.reply_to = u.event_id \
             WHERE u.role = 'user' AND u.sent = 0 ORDER BY u.id";
-        self.sql.exec(select_query, None)?.to_array()
+        let unanswered: Vec<UnansweredMessage> = self.sql.exec(select_query, None)?.to_array()?;
+        let mut turn = Vec::new();
+        for message in unanswered {
+            if message.alone() {
+                if turn.is_empty() {
+                    turn.push(message);
+                }
+                break;
+            }
+            turn.push(message);
+        }
+        Ok(turn)
     }
 
     pub(super) fn upsert_saved(
