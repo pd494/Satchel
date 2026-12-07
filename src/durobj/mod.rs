@@ -254,10 +254,6 @@ const CHAT_HITS: usize = 20;
 /// the same 4,000.
 const SAVED_TEXT_SEARCHED: usize = 4_000;
 
-/// Sits next to the newest messages. The same rule in the system prompt alone does not make the
-/// model search.
-const SEARCH_FIRST: &str = "Before you say you don't have or don't know something, call `search`.";
-
 const NOT_PENDING: &str = "that reminder already fired or was canceled.";
 
 const INTRO: &str = "Hey, I'm Satchel! Text me links, photos, notes, and files and I'll save them. Later, ask me for anything you saved, even if you only remember a bit of it. I can also remind you of things.\n\nYou also get your own page with everything you save. Pick a username for it.";

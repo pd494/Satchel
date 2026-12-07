@@ -15,14 +15,7 @@ impl Satchel {
         let summary = self.summary()?;
         let through = summary.as_ref().map(|summary| summary.through);
         let chat = self.chat(through, Some(message.turn()))?;
-        let zone = self.time_zone()?.unwrap_or(TimeZone::UTC);
-        let mut context = Self::context(
-            &self.settings()?,
-            summary.as_ref(),
-            &chat,
-            &self.prompt_context()?,
-            &zone,
-        )?;
+        let mut context = self.context(summary.as_ref(), &chat)?;
 
         // Satchel fetches and sends only the URLs the user sent in the chat, and saved URLs. A due
         // reminder is a user message, but the model wrote its note.

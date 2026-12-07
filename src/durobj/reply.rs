@@ -33,12 +33,73 @@ impl Satchel {
             self.set_reminder(reminder.id, next.as_ref())?;
         }
 
-        let mut reply_due_at = self.reply_all(space_id).await?;
+        let mut reply_due_at = None;
+        loop {
+            let texts = Self::next_turn(self.unanswered()?);
+            let Some((message, earlier)) = texts.split_last() else {
+                break;
+            };
+            // A text that arrived while this alarm ran waits out its own debounce.
+            let debounced = message.created_at + DEBOUNCE;
+            if !message.alone() && debounced > Timestamp::now().as_second() {
+                reply_due_at = Some(debounced);
+                break;
+            }
+
+            // Count this attempt before the run, on every text. A crash mid-run
+            // still counts toward `MAX_ATTEMPTS`, and a new text does not restart the count.
+            let last_try = texts.iter().any(|sent| sent.attempts >= MAX_ATTEMPTS);
+            let attempt_query = "UPDATE messages SET attempts = attempts + 1 WHERE event_id = ?";
+            for sent in &texts {
+                self.sql
+                    .exec(attempt_query, Some(vec![sent.event_id.as_str().into()]))?;
+            }
+
+            // Get the reply: the stored one, `SORRY`, or a new one from the model. A new reply
+            // is stored before it is sent, and the earlier texts are marked answered.
+            let text = match &message.response {
+                Some(text) => text.clone(),
+                None => {
+                    let username = Usernames::username(&self.env, &self.user_do_id(), None).await?;
+                    if !last_try {
+                        self.show_typing(space_id, true).await;
+                    }
+                    let reply = match (last_try, username) {
+                        (false, Some(username)) => self.run_agent(&texts, &username).await,
+                        (false, None) => self.onboard(&texts, message).await,
+                        (true, _) if message.is_reminder() => Ok(message.content.clone()),
+                        (true, _) => Ok(SORRY.to_string()),
+                    };
+                    if !last_try && !matches!(&reply, Ok(text) if !text.is_empty()) {
+                        self.show_typing(space_id, false).await;
+                    }
+                    let text = reply?;
+                    for earlier in earlier {
+                        self.mark_sent(&earlier.event_id)?;
+                    }
+                    let insert_query =
+                        "INSERT INTO messages (role, reply_to, content) VALUES ('assistant', ?, ?)";
+                    self.sql.exec(
+                        insert_query,
+                        Some(vec![message.event_id.as_str().into(), text.as_str().into()]),
+                    )?;
+                    text
+                }
+            };
+
+            // Send it. Mark it sent if the send worked, or if this was the last try.
+            // An unsent reply is sent again on the next `inbox`.
+            let sent = self.send_text(space_id, &message.event_id, &text).await;
+            if sent.is_ok() || last_try {
+                self.mark_sent(&message.event_id)?;
+            }
+            sent?;
+        }
+
         if reply_due_at.is_none() {
             if let Err(error) = self.compact().await {
                 console_error!("compaction failed: {error}");
             }
-            reply_due_at = self.reply_all(space_id).await?;
         }
 
         // A text that came in while this ran set its own alarm, and the alarm this returns
@@ -63,54 +124,6 @@ impl Satchel {
         Duration::from_secs(at.saturating_sub(Timestamp::now().as_second()).max(0) as u64)
     }
 
-    /// Replies to all the texts it can. Stops at texts whose newest one is under `DEBOUNCE`
-    /// seconds old, and returns the time they can be answered. Returns `None` when every
-    /// text has its reply.
-    pub(super) async fn reply_all(&self, space_id: &str) -> Result<Option<i64>> {
-        let mut reply_due_at = None;
-        loop {
-            let texts = Self::next_turn(self.unanswered()?);
-            let Some(message) = texts.last() else {
-                break;
-            };
-            // A text that arrived while this alarm ran waits out its own debounce.
-            let debounced = message.created_at + DEBOUNCE;
-            if !message.alone() && debounced > Timestamp::now().as_second() {
-                reply_due_at = Some(debounced);
-                break;
-            }
-
-            // Count this attempt before the run, on every text. A crash mid-run
-            // still counts toward `MAX_ATTEMPTS`, and a new text does not restart the count.
-            let last_try = texts.iter().any(|sent| sent.attempts >= MAX_ATTEMPTS);
-            let attempt_query = "UPDATE messages SET attempts = attempts + 1 WHERE event_id = ?";
-            for sent in &texts {
-                self.sql
-                    .exec(attempt_query, Some(vec![sent.event_id.as_str().into()]))?;
-            }
-
-            // Get the reply: the stored one, `SORRY`, or a new one from the model.
-            let typing = message.response.is_none() && !last_try;
-            if typing {
-                self.show_typing(space_id, true).await;
-            }
-            let reply = self.response_for(&texts, last_try).await;
-            if typing && !matches!(&reply, Ok(text) if !text.is_empty()) {
-                self.show_typing(space_id, false).await;
-            }
-            let text = reply?;
-
-            // Send it. Mark it sent if the send worked, or if this was the last try.
-            // An unsent reply is sent again on the next `inbox`.
-            let sent = self.send_text(space_id, &message.event_id, &text).await;
-            if sent.is_ok() || last_try {
-                self.mark_sent(&message.event_id)?;
-            }
-            sent?;
-        }
-        Ok(reply_due_at)
-    }
-
     /// Typing dots are a nicety. A failure does not stop the reply.
     pub(super) async fn show_typing(&self, space_id: &str, on: bool) {
         if let Err(error) = self.linq.typing(space_id, on).await {
@@ -127,39 +140,6 @@ impl Satchel {
             .unwrap_or(usize::MAX);
         unanswered.truncate(end.max(1));
         unanswered
-    }
-
-    /// Returns the stored unsent reply, or makes and stores a new one. The reply belongs to the
-    /// newest text and is empty if the model only reacted. The other texts are marked
-    /// answered.
-    pub(super) async fn response_for(
-        &self,
-        texts: &[UnansweredMessage],
-        last_try: bool,
-    ) -> Result<String> {
-        let (message, earlier) = texts.split_last().expect("a reply answers a text");
-        if let Some(text) = &message.response {
-            return Ok(text.clone());
-        }
-
-        let username = Usernames::username(&self.env, &self.user_do_id(), None).await?;
-        let text = match (last_try, username) {
-            (false, Some(username)) => self.run_agent(texts, &username).await?,
-            (false, None) => self.onboard(texts, message).await?,
-            (true, _) if message.is_reminder() => message.content.clone(),
-            (true, _) => SORRY.to_string(),
-        };
-
-        for earlier in earlier {
-            self.mark_sent(&earlier.event_id)?;
-        }
-        let insert_query =
-            "INSERT INTO messages (role, reply_to, content) VALUES ('assistant', ?, ?)";
-        self.sql.exec(
-            insert_query,
-            Some(vec![message.event_id.as_str().into(), text.as_str().into()]),
-        )?;
-        Ok(text)
     }
 
     pub(super) async fn onboard(

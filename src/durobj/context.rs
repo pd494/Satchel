@@ -3,16 +3,12 @@ use super::*;
 impl Satchel {
     // --- Context ---------------------------------------------------------------------------------
 
-    pub(super) fn context(
-        settings: &[Setting],
-        summary: Option<&Summary>,
-        chat: &[Row],
-        now: &str,
-        zone: &TimeZone,
-    ) -> Result<Vec<Value>> {
+    pub(super) fn context(&self, summary: Option<&Summary>, chat: &[Row]) -> Result<Vec<Value>> {
+        let time_zone = self.time_zone()?;
+        let zone = time_zone.clone().unwrap_or(TimeZone::UTC);
         let mut about_user = format!(
             "# User settings\n\n{}",
-            Self::settings_text(settings, zone)?
+            Self::settings_text(&self.settings()?, &zone)?
         );
         if let Some(summary) = summary {
             about_user.push_str(&format!("\n\n# Earlier in this chat\n\n{}", summary.text));
@@ -27,18 +23,13 @@ impl Satchel {
                 context.push(json!({ "role": row.role, "content": row.content }));
             }
         }
-        context.push(json!({ "role": "system", "content": now }));
-        Ok(context)
-    }
 
-    pub(super) fn prompt_context(&self) -> Result<String> {
-        let time_zone = self.time_zone()?;
-        let mut text = Self::now_line(time_zone.as_ref())?;
+        // The time and the pending reminders sit after the newest messages.
+        let mut now = Self::now_line(time_zone.as_ref())?;
         let reminders_query = format!("{SELECT_REMINDERS} ORDER BY r.due_at");
         let reminders: Vec<Reminder> = self.sql.exec(&reminders_query, None)?.to_array()?;
         if !reminders.is_empty() {
-            let zone = time_zone.unwrap_or(TimeZone::UTC);
-            text.push_str("\nPending reminders:");
+            now.push_str("\nPending reminders:");
             for reminder in reminders {
                 let schedule = &reminder.schedule;
                 // The same form as `at`, so a move can copy the date and change the time.
@@ -53,15 +44,14 @@ impl Satchel {
                 if let Some(until_at) = schedule.until_at {
                     when.push_str(&format!(", until {}", Self::local_time(until_at, &zone)?));
                 }
-                text.push_str(&format!(
+                now.push_str(&format!(
                     "\n- id {}: \"{}\" ({when})",
                     reminder.id, reminder.content
                 ));
             }
         }
-        text.push('\n');
-        text.push_str(SEARCH_FIRST);
-        Ok(text)
+        context.push(json!({ "role": "system", "content": now }));
+        Ok(context)
     }
 
     pub(super) fn now_line(time_zone: Option<&TimeZone>) -> Result<String> {
@@ -70,14 +60,6 @@ impl Satchel {
         if time_zone.is_none() {
             line.push_str(" The user's time zone is unknown.");
         }
-        // Gemma once worked out "friday" as a Monday. It copies the date from this list.
-        line.push_str(" The next 7 days:");
-        let mut day = now.date();
-        for _ in 0..7 {
-            day = day.tomorrow().map_err(|error| error.to_string())?;
-            line.push_str(&format!(" {}", day.strftime("%a %Y-%m-%d")));
-        }
-        line.push('.');
         Ok(line)
     }
 
