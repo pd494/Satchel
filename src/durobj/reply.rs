@@ -11,10 +11,11 @@ impl Satchel {
 
         // Each due reminder becomes a user message that the model answers.
         let zone = self.time_zone()?.unwrap_or(TimeZone::UTC);
+        let now = Timestamp::now().as_second();
         let due_query = format!("{SELECT_REMINDERS} AND r.due_at <= ? ORDER BY r.due_at");
         let due: Vec<Reminder> = self
             .sql
-            .exec(&due_query, Some(vec![Timestamp::now().as_second().into()]))?
+            .exec(&due_query, Some(vec![now.into()]))?
             .to_array()?;
         for reminder in due {
             let event_id = format!(
@@ -26,7 +27,32 @@ impl Satchel {
                 content.push_str(&format!("\n{urls}"));
             }
             self.save_user_message(&event_id, &content)?;
-            self.set_reminder(reminder.id, reminder.next_fire(&zone)?.as_ref())?;
+
+            // A repeating reminder moves to its first time after now, unless that is past
+            // `until_at`. Any other reminder is done.
+            let schedule = &reminder.schedule;
+            let mut next_schedule = None;
+            if let Some(repeat) = schedule.repeat {
+                let mut next = schedule.due(&zone)?;
+                loop {
+                    next = next
+                        .checked_add(repeat)
+                        .map_err(|error| error.to_string())?;
+                    let next_at = next.timestamp().as_second();
+                    if schedule.until_at.is_some_and(|until_at| next_at > until_at) {
+                        break;
+                    }
+                    if next_at > now {
+                        next_schedule = Some(Schedule {
+                            due_at: next_at,
+                            repeat: schedule.repeat,
+                            until_at: schedule.until_at,
+                        });
+                        break;
+                    }
+                }
+            }
+            self.set_reminder(reminder.id, next_schedule.as_ref())?;
         }
 
         let mut reply_due_at = None;
@@ -52,17 +78,79 @@ impl Satchel {
             self.sql
                 .exec(attempt_query, Some(vec![newest_message.id.into()]))?;
 
-            let text = self
-                .write_reply(space_id, &messages_to_answer, last_try)
-                .await?;
+            // Get the reply: the stored one, a last-try fallback, or a new one from the model.
+            // A new reply is stored before it is sent, and the earlier texts are marked answered.
+            let text = match &newest_message.response {
+                Some(text) => text.clone(),
+                None => {
+                    let text = if last_try && newest_message.is_reminder() {
+                        newest_message.content.clone()
+                    } else if last_try {
+                        SORRY.to_string()
+                    } else {
+                        let username =
+                            Usernames::username(&self.env, &self.user_do_id(), None).await?;
+                        self.show_typing(space_id, true).await;
+                        let reply = match username {
+                            Some(username) => self.run_agent(&messages_to_answer, &username).await,
+                            None => self.onboard(&messages_to_answer, newest_message).await,
+                        };
+                        if !matches!(&reply, Ok(text) if !text.is_empty()) {
+                            self.show_typing(space_id, false).await;
+                        }
+                        reply?
+                    };
+                    let earlier_query =
+                        "UPDATE messages SET sent = 1 WHERE role = 'user' AND sent = 0 AND id < ?";
+                    self.sql
+                        .exec(earlier_query, Some(vec![newest_message.id.into()]))?;
+                    let insert_query =
+                        "INSERT INTO messages (role, reply_to, content) VALUES ('assistant', ?, ?)";
+                    let values = vec![
+                        newest_message.event_id.as_str().into(),
+                        text.as_str().into(),
+                    ];
+                    self.sql.exec(insert_query, Some(values))?;
+                    text
+                }
+            };
 
-            // Send it. Mark it sent if the send worked, or if this was the last try.
-            // An unsent reply is sent again on the next `inbox`.
-            let sent = self
-                .send_text(space_id, &newest_message.event_id, &text)
-                .await;
+            // Split the reply into Linq parts: the text, then each URL once. Linq requires a link
+            // or media part to be the only part.
+            let (rest, mut urls) = Link::split(&text);
+            let mut seen = HashSet::new();
+            urls.retain(|url| seen.insert(url.clone()));
+            let mut parts = Vec::new();
+            if !rest.is_empty() {
+                parts.push(Part::Text(rest));
+            }
+            for url in urls {
+                let linq_id = url.rsplit('/').nth(1).unwrap_or_default().to_owned();
+                let part = match Kind::from_url(&url) {
+                    Kind::Link | Kind::Note => Part::Link(url),
+                    Kind::Voice => Part::Voice(linq_id),
+                    _ => Part::Media(linq_id),
+                };
+                parts.push(part);
+            }
+
+            // Send each part. Mark the reply sent if the send worked, or if this was the last
+            // try. An unsent reply is sent again on the next `inbox`.
+            let mut sent = Ok(());
+            for (i, part) in parts.into_iter().enumerate() {
+                let part_id = format!("{}:{i}", newest_message.event_id);
+                sent = self.linq.send(space_id, &part_id, part).await;
+                if sent.is_err() {
+                    break;
+                }
+            }
             if sent.is_ok() || last_try {
-                self.mark_sent(&newest_message.event_id)?;
+                let sent_query =
+                    "UPDATE messages SET sent = 1 WHERE event_id = ?1 OR reply_to = ?1";
+                self.sql.exec(
+                    sent_query,
+                    Some(vec![newest_message.event_id.as_str().into()]),
+                )?;
             }
             sent?;
         }
@@ -85,53 +173,6 @@ impl Satchel {
             .flatten()
             .min();
         Ok(wake_at.map(Self::wait_until))
-    }
-
-    /// The reply to `messages_to_answer`: the stored one, a last-try fallback, or a new one from
-    /// the model. A new reply is stored before it is sent, and the earlier texts are marked
-    /// answered.
-    pub(super) async fn write_reply(
-        &self,
-        space_id: &str,
-        messages_to_answer: &[UnansweredMessage],
-        last_try: bool,
-    ) -> Result<String> {
-        let Some(newest_message) = messages_to_answer.last() else {
-            return Err("no message to answer".into());
-        };
-        if let Some(text) = &newest_message.response {
-            return Ok(text.clone());
-        }
-
-        let text = if last_try && newest_message.is_reminder() {
-            newest_message.content.clone()
-        } else if last_try {
-            SORRY.to_string()
-        } else {
-            let username = Usernames::username(&self.env, &self.user_do_id(), None).await?;
-            self.show_typing(space_id, true).await;
-            let reply = match username {
-                Some(username) => self.run_agent(messages_to_answer, &username).await,
-                None => self.onboard(messages_to_answer, newest_message).await,
-            };
-            if !matches!(&reply, Ok(text) if !text.is_empty()) {
-                self.show_typing(space_id, false).await;
-            }
-            reply?
-        };
-
-        let earlier_query =
-            "UPDATE messages SET sent = 1 WHERE role = 'user' AND sent = 0 AND id < ?";
-        self.sql
-            .exec(earlier_query, Some(vec![newest_message.id.into()]))?;
-        let insert_query =
-            "INSERT INTO messages (role, reply_to, content) VALUES ('assistant', ?, ?)";
-        let values = vec![
-            newest_message.event_id.as_str().into(),
-            text.as_str().into(),
-        ];
-        self.sql.exec(insert_query, Some(values))?;
-        Ok(text)
     }
 
     pub(super) fn wait_until(at: i64) -> Duration {
@@ -180,34 +221,5 @@ impl Satchel {
     pub(super) fn page_link(&self, username: &str) -> Result<String> {
         let token = self.new_token(Token::SignIn)?;
         Ok(format!("https://{username}.{PAGE_DOMAIN}/?token={token}"))
-    }
-
-    /// Sends each part of `text` as its own message. Linq requires a link or media part to be
-    /// the only part.
-    pub(super) async fn send_text(&self, space_id: &str, event_id: &str, text: &str) -> Result<()> {
-        let (rest, mut urls) = Link::split(text);
-        let mut seen = HashSet::new();
-        urls.retain(|url| seen.insert(url.clone()));
-        let mut parts = Vec::new();
-        if !rest.is_empty() {
-            parts.push(Part::Text(rest));
-        }
-
-        for url in urls {
-            let linq_id = url.rsplit('/').nth(1).unwrap_or_default().to_owned();
-            let part = match Kind::from_url(&url) {
-                Kind::Link | Kind::Note => Part::Link(url),
-                Kind::Voice => Part::Voice(linq_id),
-                _ => Part::Media(linq_id),
-            };
-            parts.push(part);
-        }
-
-        for (i, part) in parts.into_iter().enumerate() {
-            self.linq
-                .send(space_id, &format!("{event_id}:{i}"), part)
-                .await?;
-        }
-        Ok(())
     }
 }

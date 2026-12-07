@@ -190,39 +190,6 @@ pub struct Reminder {
     pub urls: Option<String>,
 }
 
-impl Reminder {
-    /// Returns the next schedule after this fire, or `None` if the reminder is done.
-    pub fn next_fire(&self, zone: &TimeZone) -> Result<Option<Schedule>> {
-        let Some(repeat) = self.schedule.repeat else {
-            return Ok(None);
-        };
-        let now = Timestamp::now().as_second();
-        let mut next = self.schedule.due(zone)?;
-
-        loop {
-            next = next
-                .checked_add(repeat)
-                .map_err(|error| error.to_string())?;
-            let next_at = next.timestamp().as_second();
-
-            if self
-                .schedule
-                .until_at
-                .is_some_and(|until_at| next_at > until_at)
-            {
-                return Ok(None);
-            }
-            if next_at > now {
-                return Ok(Some(Schedule {
-                    due_at: next_at,
-                    repeat: self.schedule.repeat,
-                    until_at: self.schedule.until_at,
-                }));
-            }
-        }
-    }
-}
-
 // --- settings ------------------------------------------------------------------------------------
 
 // `settings`: facts and preferences the user stated. said_at dates each one.

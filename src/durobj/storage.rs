@@ -126,12 +126,6 @@ impl Satchel {
     }
 
     /// Marks the user message `event_id` and its reply, if any, as sent.
-    pub(super) fn mark_sent(&self, event_id: &str) -> Result<()> {
-        let update_query = "UPDATE messages SET sent = 1 WHERE event_id = ?1 OR reply_to = ?1";
-        self.sql.exec(update_query, Some(vec![event_id.into()]))?;
-        Ok(())
-    }
-
     /// Returns the messages in the turns after `after`, up to and including `up_to`, oldest
     /// first. `None` leaves that side open.
     pub(super) fn chat(&self, after: Option<Turn>, up_to: Option<Turn>) -> Result<Vec<Row>> {
