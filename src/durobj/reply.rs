@@ -55,7 +55,6 @@ impl Satchel {
             self.set_reminder(reminder.id, next_schedule.as_ref())?;
         }
 
-        let mut reply_due_at = None;
         loop {
             let messages_to_answer = self.get_messages_to_answer()?;
             let Some(newest_message) = messages_to_answer.last() else {
@@ -64,7 +63,6 @@ impl Satchel {
             // A text that arrived while this alarm ran waits out its own debounce.
             let reply_due = newest_message.created_at + DEBOUNCE;
             if !newest_message.alone() && reply_due > Timestamp::now().as_second() {
-                reply_due_at = Some(reply_due);
                 break;
             }
 
@@ -155,17 +153,19 @@ impl Satchel {
             sent?;
         }
 
-        // With every text answered, compact. A text that came in during compaction set its own
-        // alarm, and the alarm this returns replaces it. It waits out its debounce.
-        if reply_due_at.is_none() {
+        // With every text answered, compact.
+        if self.get_messages_to_answer()?.is_empty() {
             if let Err(error) = self.compact().await {
                 console_error!("compaction failed: {error}");
             }
-            reply_due_at = self
-                .get_messages_to_answer()?
-                .last()
-                .map(|message| message.created_at + DEBOUNCE);
         }
+
+        // The alarm this returns replaces the one a new text set. That text waits out its
+        // debounce.
+        let reply_due_at = self
+            .get_messages_to_answer()?
+            .last()
+            .map(|message| message.created_at + DEBOUNCE);
 
         // Wake for the next reminder or the waiting texts, whichever comes first.
         let wake_at = [self.get_next_reminder_at()?, reply_due_at]
