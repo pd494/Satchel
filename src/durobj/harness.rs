@@ -264,10 +264,7 @@ impl Satchel {
 
         let id = match remind.id {
             Some(id) => id,
-            None => {
-                self.upsert_saved(message_id, &Media::note(&remind.note), None, None)?
-                    .id
-            }
+            None => self.upsert_saved(message_id, &Media::note(&remind.note), None, None)?,
         };
         let reply = match self.reminder(id)? {
             Some(old) => {

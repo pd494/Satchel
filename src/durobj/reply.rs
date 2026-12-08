@@ -153,7 +153,6 @@ impl Satchel {
         Duration::from_secs(at.saturating_sub(Timestamp::now().as_second()).max(0) as u64)
     }
 
-    /// Typing dots are a nicety. A failure does not stop the reply.
     pub(super) async fn show_typing(&self, space_id: &str, on: bool) {
         if let Err(error) = self.linq.typing(space_id, on).await {
             console_error!("typing failed: {error}");

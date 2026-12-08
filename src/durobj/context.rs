@@ -279,7 +279,9 @@ impl Satchel {
         before: Option<i64>,
         zone: &TimeZone,
     ) -> Result<Vec<String>> {
-        let select_query = "SELECT id, media, content, description, created_at, vector FROM saved \
+        let select_query =
+            "SELECT id, media, content, title, context, description, created_at, due_at, \
+            image_ratio, vector FROM saved \
             WHERE vector IS NOT NULL AND description IS NOT NULL \
             AND (?1 IS NULL OR created_at >= ?1) AND (?2 IS NULL OR created_at < ?2) \
             ORDER BY created_at DESC, id DESC";

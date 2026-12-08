@@ -100,17 +100,15 @@ impl Api {
         let url = req.url()?;
         let path = url.path().to_string();
 
-        let Some(user_do_id) = Usernames::user_do_id(env, name).await? else {
-            return Response::error("No satchel here.", 404);
-        };
-
-        let headers = Headers::new();
-        if let Some(cookie) = req.headers().get("cookie")? {
-            headers.set("cookie", &cookie)?;
-        }
-        let mut init = RequestInit::new();
-        init.with_method(req.method()).with_headers(headers);
-        if req.method() == Method::Post {
+        if req.method() == Method::Post || path == "/api/items" {
+            let ip = req.headers().get("cf-connecting-ip")?.unwrap_or_default();
+            let limit = env
+                .rate_limiter("PAGE_LIMIT")?
+                .limit(format!("{ip} {name}"))
+                .await?;
+            if !limit.success {
+                return Response::error("too many requests", 429);
+            }
             let origin = req.headers().get("origin")?;
             let origin_url = origin.and_then(|origin| Url::parse(&origin).ok());
             let from_page = match origin_url {
@@ -120,6 +118,22 @@ impl Api {
             if !from_page {
                 return Response::error("forbidden", 403);
             }
+        }
+
+        let Some(user_do_id) = Usernames::user_do_id(env, name).await? else {
+            return Response::error("No satchel here.", 404);
+        };
+
+        let headers = Headers::new();
+        if let Some(cookie) = req.headers().get("cookie")? {
+            headers.set("cookie", &cookie)?;
+        }
+        if let Some(upgrade) = req.headers().get("upgrade")? {
+            headers.set("upgrade", &upgrade)?;
+        }
+        let mut init = RequestInit::new();
+        init.with_method(req.method()).with_headers(headers);
+        if req.method() == Method::Post {
             let length = req.headers().get("content-length")?;
             let small = match length.and_then(|length| length.parse::<usize>().ok()) {
                 Some(length) => length <= MAX_BODY_BYTES,
