@@ -56,10 +56,9 @@ export function matchesQuery(item: Item, query: string) {
     item.title,
     item.text,
     item.domain,
-    item.subtitle,
     item.why,
+    item.searchText,
     kindName(item.kind),
-    ...(item.tags ?? []),
   ]
   return searchable.join(" ").toLowerCase().includes(query)
 }
