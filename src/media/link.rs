@@ -13,24 +13,25 @@ pub struct Link {
 
 impl Link {
     pub fn split(text: &str) -> (String, Vec<String>) {
-        let links: Vec<Self> = Self::find_all(text)
-            .into_iter()
-            .filter(|link| !link.suspicious)
-            .collect();
         let mut rest = String::new();
+        let mut urls = Vec::new();
         let mut cursor = 0;
-        for link in &links {
+        for link in Self::find_all(text) {
+            if link.suspicious {
+                continue;
+            }
             rest.push_str(&text[cursor..link.span.start]);
             cursor = link.span.end;
+            urls.push(link.url.to_string());
         }
         rest.push_str(&text[cursor..]);
-        let urls = links.iter().map(|link| link.url.to_string()).collect();
         (rest.trim().to_owned(), urls)
     }
 
     pub fn find_all(text: &str) -> Vec<Self> {
         let mut finder = LinkFinder::new();
         finder.kinds(&[LinkKind::Url]).url_must_have_scheme(false);
+        let is_trimmed = |c: char| !c.is_ascii() && !c.is_alphanumeric();
         finder
             .links(text)
             .filter_map(|found| {
@@ -54,8 +55,4 @@ impl Link {
             })
             .collect()
     }
-}
-
-fn is_trimmed(c: char) -> bool {
-    !c.is_ascii() && !c.is_alphanumeric()
 }

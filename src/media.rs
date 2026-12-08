@@ -54,6 +54,44 @@ pub enum Kind {
 }
 
 impl Kind {
+    pub fn from_url(url: &str) -> Self {
+        let Ok(url) = Url::parse(url) else {
+            return Kind::Link;
+        };
+        let filename = url
+            .path()
+            .strip_prefix("/attachments/partners/")
+            .and_then(|path| path.rsplit_once('/'))
+            .map(|(_, filename)| filename.to_ascii_lowercase());
+        let Some(filename) = filename else {
+            return Kind::Link;
+        };
+        if filename.ends_with(".loc.vcf") {
+            return Kind::Location;
+        }
+        match mime_guess::from_path(&filename).first() {
+            Some(file_type) => Kind::from_mime(&file_type),
+            None => Kind::Link,
+        }
+    }
+
+    pub fn is_file(&self) -> bool {
+        !matches!(self, Kind::Link | Kind::Note)
+    }
+
+    pub fn get_type(&self) -> &'static str {
+        match self {
+            Kind::Link => "link",
+            Kind::Note => "note",
+            Kind::Image => "image",
+            Kind::Video => "video",
+            Kind::Voice => "voice",
+            Kind::Contact => "contact",
+            Kind::Location => "location",
+            Kind::Document => "file",
+        }
+    }
+
     fn from_mime(mime: &Mime) -> Self {
         match (mime.type_(), mime.subtype()) {
             (mime::TEXT, mime::HTML) => Kind::Link,
@@ -85,59 +123,26 @@ impl Media {
         }
     }
 
-    pub fn parse(url: &str) -> Self {
-        let path = Url::parse(url)
-            .map(|url| url.path().to_owned())
-            .unwrap_or_default();
-        let filename = path
-            .strip_prefix("/attachments/partners/")
-            .and_then(|path| path.rsplit_once('/'))
-            .map(|(_, filename)| filename.to_ascii_lowercase())
-            .unwrap_or_default();
-        let kind = if filename.ends_with(".loc.vcf") {
-            Kind::Location
-        } else {
-            match mime_guess::from_path(&filename).first() {
-                Some(file_type) => Kind::from_mime(&file_type),
-                None => Kind::Link,
-            }
-        };
-        Self {
-            kind,
-            content: url.to_owned(),
+    pub async fn read(url: &Url, context: Option<&str>, env: &Env, agent: &Agent) -> Self {
+        let mut media = Self {
+            kind: Kind::from_url(url.as_str()),
+            content: url.to_string(),
             text: String::new(),
             title: None,
             image_or_video: None,
-        }
-    }
-
-    pub fn is_file(&self) -> bool {
-        !matches!(self.kind, Kind::Link | Kind::Note)
-    }
-
-    pub fn get_type(&self) -> &'static str {
-        match self.kind {
-            Kind::Link => "link",
-            Kind::Note => "note",
-            Kind::Image => "image",
-            Kind::Video => "video",
-            Kind::Voice => "voice",
-            Kind::Contact => "contact",
-            Kind::Location => "location",
-            Kind::Document => "file",
-        }
-    }
-
-    pub async fn read(url: &Url, context: Option<&str>, env: &Env, agent: &Agent) -> Self {
-        let mut media = Self::parse(url.as_str());
+        };
         if let Err(error) = media.fetch(url, env, agent).await {
             console_error!("read {url} failed: {error}");
-            if !media.is_file() {
+            if !media.kind.is_file() {
                 let _ = media.page(url, &[], env).await;
             }
         }
         let name = url.as_str().rsplit('/').next().unwrap_or_default();
-        let raw = if media.is_file() { name } else { url.as_str() };
+        let raw = if media.kind.is_file() {
+            name
+        } else {
+            url.as_str()
+        };
         let source = decode_uri_component(raw)
             .map(String::from)
             .unwrap_or_else(|_| raw.into());
@@ -154,7 +159,7 @@ impl Media {
         let final_url = Url::parse(&final_url)?;
         let name = final_url.path().rsplit('/').next().unwrap_or_default();
         let mime = match mime.parse::<Mime>() {
-            Ok(mime) if !self.is_file() && mime != APPLICATION_OCTET_STREAM => mime,
+            Ok(mime) if !self.kind.is_file() && mime != APPLICATION_OCTET_STREAM => mime,
             _ => mime_guess::from_path(name).first_or_octet_stream(),
         };
         let essence = mime.essence_str();
