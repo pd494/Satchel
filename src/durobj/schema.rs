@@ -224,13 +224,6 @@ pub enum SettingChange {
 }
 
 impl SettingChange {
-    pub fn key(&self) -> &str {
-        match self {
-            SettingChange::TimeZone(_) => "time_zone",
-            SettingChange::Set { key, .. } | SettingChange::Remove { key } => key,
-        }
-    }
-
     /// An empty value removes the key.
     pub fn parse(key: &str, value: &str) -> std::result::Result<Self, String> {
         let key = key.trim().to_lowercase();

@@ -243,10 +243,7 @@ impl Satchel {
         let saved_zone = self.time_zone()?;
         let now = Timestamp::now().as_second();
         if let (Some(zone), None) = (&remind.at_zone, &saved_zone) {
-            self.change_setting(
-                &SettingChange::TimeZone(zone.clone()),
-                Timestamp::now().as_second(),
-            )?;
+            self.change_setting(&SettingChange::TimeZone(zone.clone()), now)?;
             // The "Now:" line was in UTC. A date such as "tomorrow" worked out from it is right
             // when the date in the user's zone is the same.
             let utc_date = Timestamp::now().to_zoned_datetime(TimeZone::UTC).date();

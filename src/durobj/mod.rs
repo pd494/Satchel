@@ -195,7 +195,14 @@ impl Satchel {
         if !upgrade.is_some_and(|upgrade| upgrade.eq_ignore_ascii_case("websocket")) {
             return Response::error("expected a WebSocket", 426);
         }
-        let items = self.page_items()?;
+        let select_query = format!(
+            "SELECT id, media, content, title, context, \
+            substr(description, 1, {PAGE_DESCRIPTION_CHARS}) AS description, created_at, due_at, \
+            image_ratio, NULL AS vector FROM saved \
+            WHERE due_at IS NOT NULL OR vector IS NOT NULL \
+            ORDER BY created_at DESC, id DESC LIMIT {PAGE_SIZE}"
+        );
+        let items: Vec<Saved> = self.sql.exec(&select_query, None)?.to_array()?;
         let pair = WebSocketPair::new()?;
         self.state.accept_web_socket(&pair.server);
         if let Some(session) = Self::session(req)? {
@@ -212,7 +219,12 @@ impl Satchel {
         let Ok(id) = id.parse::<i64>() else {
             return Response::error("not found", 404);
         };
-        let Some(jpeg) = self.saved_image(id)? else {
+        let select_query = "SELECT image FROM saved WHERE id = ?";
+        let mut rows: Vec<Image> = self
+            .sql
+            .exec(select_query, Some(vec![id.into()]))?
+            .to_array()?;
+        let Some(jpeg) = rows.pop().and_then(|row| row.image) else {
             return Response::error("not found", 404);
         };
         let mut response = Response::from_bytes(jpeg)?;
@@ -317,7 +329,7 @@ const PAGE_SIZE: i64 = 200;
 
 const MAX_IMAGE_BYTES: usize = 1_000_000;
 
-pub const PAGE_DESCRIPTION_CHARS: usize = 500;
+const PAGE_DESCRIPTION_CHARS: usize = 500;
 
 const SYSTEM_PROMPT: &str = include_str!("../prompts/system_prompt.md");
 

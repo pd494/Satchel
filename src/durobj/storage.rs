@@ -27,21 +27,22 @@ impl Satchel {
 
     /// A change said before the stored one changes nothing. The same value keeps its first date.
     pub(super) fn change_setting(&self, change: &SettingChange, said_at: i64) -> Result<()> {
-        let value = match change {
+        let (key, value) = match change {
             SettingChange::TimeZone(zone) => {
-                Some(zone.iana_name().ok_or("the time zone has no IANA name")?)
+                let name = zone.iana_name().ok_or("the time zone has no IANA name")?;
+                ("time_zone", Some(name))
             }
-            SettingChange::Set { value, .. } => Some(value.as_str()),
-            SettingChange::Remove { .. } => None,
+            SettingChange::Set { key, value } => (key.as_str(), Some(value.as_str())),
+            SettingChange::Remove { key } => (key.as_str(), None),
         };
         let upsert_query = "INSERT INTO settings (key, value, said_at) VALUES (?, ?, ?) \
             ON CONFLICT (key) DO UPDATE SET value = excluded.value, said_at = excluded.said_at \
             WHERE excluded.said_at >= settings.said_at AND excluded.value IS NOT settings.value";
         self.sql.exec(
             upsert_query,
-            Some(vec![change.key().into(), value.into(), said_at.into()]),
+            Some(vec![key.into(), value.into(), said_at.into()]),
         )?;
-        if change.key() == "page" {
+        if key == "page" {
             self.close_connections();
         }
         Ok(())
@@ -268,25 +269,5 @@ impl Satchel {
         let id = row.id;
         self.send_to_connections(row);
         Ok(id)
-    }
-
-    pub(super) fn page_items(&self) -> Result<Vec<Saved>> {
-        let select_query = format!(
-            "SELECT id, media, content, title, context, \
-            substr(description, 1, {PAGE_DESCRIPTION_CHARS}) AS description, created_at, due_at, \
-            image_ratio, NULL AS vector FROM saved \
-            WHERE due_at IS NOT NULL OR vector IS NOT NULL \
-            ORDER BY created_at DESC, id DESC LIMIT {PAGE_SIZE}"
-        );
-        self.sql.exec(&select_query, None)?.to_array()
-    }
-
-    pub(super) fn saved_image(&self, id: i64) -> Result<Option<Vec<u8>>> {
-        let select_query = "SELECT image FROM saved WHERE id = ?";
-        let mut rows: Vec<Image> = self
-            .sql
-            .exec(select_query, Some(vec![id.into()]))?
-            .to_array()?;
-        Ok(rows.pop().and_then(|row| row.image))
     }
 }
