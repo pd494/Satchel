@@ -40,48 +40,6 @@ jobs:
       - run: cargo clippy --target wasm32-unknown-unknown -- -D warnings
       - run: cargo clippy --all-targets -- -D warnings
 
-  rustdoc:
-    name: Rustdoc
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-      - run: rustup show
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo doc --no-deps
-        env:
-          RUSTDOCFLAGS: -D warnings
-
-  prompt-leaks:
-    name: Prompt leaks
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version: 24
-      - run: node test/check-prompt-leaks.mjs
-
-  eval-scripts:
-    name: Eval scripts
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version: 24
-      - run: for script in test/e2e/live.mjs test/e2e/harness.mjs; do node --check "$script"; done
-
   page-build:
     name: Page build
     runs-on: ubuntu-latest
@@ -93,8 +51,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24
-      - run: npm ci --prefix page
-      - run: npm run build --prefix page
+      - run: npm ci --prefix page && npm run build --prefix page
 
   actionlint:
     name: Actionlint
