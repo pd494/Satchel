@@ -104,13 +104,13 @@ END;
 // --- saved ---------------------------------------------------------------------------------------
 
 // `saved`: every saved link, file, and note. A row with `due_at` is a pending reminder.
-// +----+------------+-------+----------------+----------------+---------------+--------------+--------+--------+------------+------------+--------+----------+
-// | id | message_id | media | content        | title          | description   | context      | vector | image  | created_at | due_at     | repeat | until_at |
-// +----+------------+-------+----------------+----------------+---------------+--------------+--------+--------+------------+------------+--------+----------+
-// | 1  | 1          | link  | "https://sun…" | "Sunset Lofts" | "2br lofts…"  | "for austin" | <blob> | <blob> | 1761600000 | NULL       | NULL   | NULL     |
-// +----+------------+-------+----------------+----------------+---------------+--------------+--------+--------+------------+------------+--------+----------+
-// | 2  | 3          | note  | "laundry"      | NULL           | "laundry"     | NULL         | NULL   | NULL   | 1761600100 | 1761686400 | "P1W"  | NULL     |
-// +----+------------+-------+----------------+----------------+---------------+--------------+--------+--------+------------+------------+--------+----------+
+// +----+------------+-------+----------------+----------------+---------------+--------------+--------+--------+-------------+------------+------------+--------+----------+
+// | id | message_id | media | content        | title          | description   | context      | vector | image  | image_ratio | created_at | due_at     | repeat | until_at |
+// +----+------------+-------+----------------+----------------+---------------+--------------+--------+--------+-------------+------------+------------+--------+----------+
+// | 1  | 1          | link  | "https://sun…" | "Sunset Lofts" | "2br lofts…"  | "for austin" | <blob> | <blob> | 1.91        | 1761600000 | NULL       | NULL   | NULL     |
+// +----+------------+-------+----------------+----------------+---------------+--------------+--------+--------+-------------+------------+------------+--------+----------+
+// | 2  | 3          | note  | "laundry"      | NULL           | "laundry"     | NULL         | NULL   | NULL   | NULL        | 1761600100 | 1761686400 | "P1W"  | NULL     |
+// +----+------------+-------+----------------+----------------+---------------+--------------+--------+--------+-------------+------------+------------+--------+----------+
 pub const CREATE_SAVED: &str = r#"
 CREATE TABLE IF NOT EXISTS saved (
     id          INTEGER PRIMARY KEY,
@@ -122,6 +122,7 @@ CREATE TABLE IF NOT EXISTS saved (
     context     TEXT,
     vector      BLOB,
     image       BLOB,
+    image_ratio REAL,
     created_at  INTEGER NOT NULL DEFAULT (unixepoch()),
     due_at      INTEGER,
     repeat      TEXT,
@@ -132,17 +133,27 @@ CREATE TABLE IF NOT EXISTS saved (
 CREATE INDEX IF NOT EXISTS saved_due ON saved (due_at) WHERE due_at IS NOT NULL;
 "#;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub struct Saved {
     pub id: i64,
     pub media: String,
     /// The URL of a link or file, or the text of a note.
     pub content: String,
+    pub title: Option<String>,
+    pub context: Option<String>,
     pub description: Option<String>,
     pub created_at: i64,
+    pub due_at: Option<i64>,
+    pub image_ratio: Option<f64>,
     /// Little-endian `f32` bytes from `Agent::embed`.
-    #[serde(with = "serde_bytes")]
+    #[serde(skip_serializing, deserialize_with = "serde_bytes::deserialize")]
     pub vector: Option<Vec<u8>>,
+}
+
+#[derive(Deserialize)]
+pub struct Image {
+    #[serde(with = "serde_bytes")]
+    pub image: Option<Vec<u8>>,
 }
 
 /// Every pending reminder, with the links and files saved from its message.
