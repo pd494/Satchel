@@ -4,7 +4,7 @@ const MEDIA = ["link", "image", "video", "note", "voice", "location", "contact",
 
 export type Kind = (typeof MEDIA)[number] | "reminder"
 
-export type SavedRow = v.InferOutput<typeof Saved.ROW>
+type SavedRow = v.InferOutput<typeof Saved.ROW>
 
 export class Saved {
   static readonly ROW = v.object({
@@ -32,8 +32,6 @@ export class Saved {
   }
 
   static readonly KINDS: readonly Kind[] = [...MEDIA, "reminder"]
-
-  private static readonly MS_PER_DAY = 86_400_000
 
   readonly kind: Kind
   readonly savedAt: Date
@@ -123,7 +121,7 @@ export class Saved {
   get daysOld() {
     const today = new Date().setHours(0, 0, 0, 0)
     const savedDay = new Date(this.savedAt).setHours(0, 0, 0, 0)
-    return Math.round((today - savedDay) / Saved.MS_PER_DAY)
+    return Math.round((today - savedDay) / 86_400_000)
   }
 
   get savedLabel() {

@@ -4,8 +4,6 @@ import * as v from "valibot"
 import { Api, type Access } from "@/model/api"
 import { Saved } from "@/model/saved"
 
-type LiveMessage = v.InferOutput<typeof Queries.MESSAGE>
-
 export class Queries {
   static readonly client = new QueryClient({
     defaultOptions: {
@@ -13,12 +11,11 @@ export class Queries {
         staleTime: Infinity,
         refetchOnWindowFocus: false,
         retry: 6,
-        retryDelay: (attempt) => Math.min(1_000 * 2 ** attempt, 30_000),
       },
     },
   })
 
-  static readonly MESSAGE = v.union([
+  private static readonly MESSAGE = v.union([
     v.object({ items: v.array(Saved.ROW) }),
     v.object({ item: Saved.ROW }),
     v.object({ removed: v.number() }),
@@ -42,9 +39,9 @@ export class Queries {
         let opened = false
         socket.onmessage = (event) => {
           const message = v.parse(Queries.MESSAGE, JSON.parse(event.data))
-          if ("items" in message && !opened) {
+          if (!opened) {
             opened = true
-            return resolve(message.items.map((row) => new Saved(row, false)))
+            return resolve(Queries.apply([], message))
           }
           Queries.client.setQueryData(Queries.items.queryKey, (items) => Queries.apply(items ?? [], message))
         }
@@ -60,21 +57,21 @@ export class Queries {
     mutationFn: Api.setVisibility,
     onSuccess: (change) => {
       Queries.client.setQueryData(Queries.access.queryKey, (access) => {
-        if (!access) return access
-        if (change.status === "signed-out") return { ...access, signedIn: false }
-        return { ...access, isPublic: change.isPublic }
+        if (!access || access.status !== "found") return access
+        if (change.status === "signed-out") return { ...access, signedIn: false, canView: access.isPublic }
+        return { ...access, isPublic: change.isPublic, canView: change.isPublic || access.signedIn }
       })
     },
   })
 
   private static async reconnect() {
     const access = await Queries.client.fetchQuery({ ...Queries.access, staleTime: 0 })
-    if (access.status === "found" && (access.isPublic || access.signedIn)) {
+    if (access.status === "found" && access.canView) {
       await Queries.client.invalidateQueries({ queryKey: Queries.items.queryKey })
     }
   }
 
-  private static apply(items: readonly Saved[], message: LiveMessage): readonly Saved[] {
+  private static apply(items: readonly Saved[], message: v.InferOutput<typeof Queries.MESSAGE>): readonly Saved[] {
     if ("items" in message) return message.items.map((row) => new Saved(row, false))
     if ("removed" in message) return items.filter((item) => item.id !== message.removed)
     const index = items.findIndex((item) => item.id === message.item.id)

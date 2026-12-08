@@ -1,8 +1,10 @@
 import * as v from "valibot"
 
-export type Access = { status: "found"; isPublic: boolean; signedIn: boolean } | { status: "missing" }
+export type Access =
+  | { status: "found"; isPublic: boolean; signedIn: boolean; canView: boolean }
+  | { status: "missing" }
 
-export type VisibilityChange = { status: "changed"; isPublic: boolean } | { status: "signed-out" }
+type VisibilityChange = { status: "changed"; isPublic: boolean } | { status: "signed-out" }
 
 export class Api {
   private static readonly PAGE = v.object({ public: v.boolean(), signed_in: v.boolean() })
@@ -12,7 +14,7 @@ export class Api {
     const response = await fetch("/api/page", { cache: "no-store" })
     if (response.status === 404) return { status: "missing" }
     const page = v.parse(Api.PAGE, await Api.json(response))
-    return { status: "found", isPublic: page.public, signedIn: page.signed_in }
+    return { status: "found", isPublic: page.public, signedIn: page.signed_in, canView: page.public || page.signed_in }
   }
 
   static async signInFromLink(): Promise<boolean | null> {
