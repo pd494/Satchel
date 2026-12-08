@@ -53,6 +53,30 @@ jobs:
           node-version: 24
       - run: npm ci --prefix page && npm run build --prefix page
 
+  react-doctor:
+    name: React Doctor
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+      - run: npm ci --prefix page
+      - run: npx --yes react-doctor@0.9.23 page --blocking warning --no-supply-chain
+
+  no-effects:
+    name: No effects
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: "! grep -rnE 'use(Layout|Insertion)?Effect' page/src"
+
   actionlint:
     name: Actionlint
     runs-on: ubuntu-latest
