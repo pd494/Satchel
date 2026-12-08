@@ -1,0 +1,323 @@
+use super::*;
+
+impl Satchel {
+    // --- Harness ---------------------------------------------------------------------------------
+
+    /// Runs the model on the texts sent together until it stops calling tools or reacts. Text
+    /// that comes with tool calls is ignored. The model writes its reply after it sees the
+    /// results. A tapback is the whole reply, and its text is empty.
+    pub(super) async fn run_agent(
+        &self,
+        texts: &[UnansweredMessage],
+        username: &str,
+    ) -> Result<String> {
+        let message = texts.last().expect("a reply answers a text");
+        let summary = self.summary()?;
+        let through = summary.as_ref().map(|summary| summary.through);
+        let chat = self.chat(through, Some(message.turn()))?;
+        let mut context = self.context(summary.as_ref(), &chat)?;
+
+        // Satchel fetches and sends only the URLs the user sent in the chat, and saved URLs. A due
+        // reminder is a user message, but the model wrote its note.
+        let mut user_urls = HashSet::new();
+        for row in &chat {
+            if !matches!(row.role, Role::User) || row.content.starts_with(REMINDER_DUE) {
+                continue;
+            }
+            for link in Link::find_all(&row.content) {
+                user_urls.insert(link.url.to_string());
+            }
+        }
+
+        let mut page_link_asked = false;
+        let mut step = 0;
+        let text = loop {
+            let (text, calls) = self
+                .agent
+                .run_model(
+                    &mut context,
+                    json!({ "event_id": message.event_id, "step": step }),
+                    None,
+                )
+                .await?;
+            step += 1;
+            for call in &calls {
+                if matches!(call, Ok(ToolCall::PageLink {})) {
+                    page_link_asked = true;
+                }
+            }
+            if calls.is_empty() || step == MAX_STEPS {
+                // A web page can ask for a reply link that carries the user's data, such as
+                // `https://evil.example/?code=4521`. The model writes the reply again without it.
+                // After the last step, the reply drops it.
+                let unknown_urls = self.unknown_urls(&text, &user_urls)?;
+                if unknown_urls.is_empty() {
+                    break text;
+                }
+                if step < MAX_STEPS {
+                    let retry = format!(
+                        "Satchel did not send that reply. It has URLs the user did not send or save: {}. Write the reply again without them.",
+                        unknown_urls.join(", ")
+                    );
+                    context.pop();
+                    // Anthropic accepts a system message only after a user message.
+                    match context.last_mut() {
+                        Some(last) if last["role"] == "system" => {
+                            let before = last["content"].as_str().unwrap_or_default();
+                            last["content"] = json!(format!("{before}\n\n{retry}"));
+                        }
+                        _ => context.push(json!({ "role": "system", "content": retry })),
+                    }
+                    continue;
+                }
+                console_error!("dropped {unknown_urls:?} from the reply");
+                let (mut reply_without_urls, urls) = Link::split(&text);
+                for url in urls {
+                    if !unknown_urls.contains(&url) {
+                        reply_without_urls.push('\n');
+                        reply_without_urls.push_str(&url);
+                    }
+                }
+                break reply_without_urls;
+            }
+
+            let mut results = Vec::new();
+            for call in &calls {
+                let refusal = match call {
+                    Ok(call) => self.refusal(call, &user_urls)?,
+                    Err(_) => None,
+                };
+                let result = match refusal {
+                    Some(refusal) => ToolResult::Error(refusal),
+                    None => self.run_tool(call, message).await?,
+                };
+                results.push(result);
+            }
+            // A `react` call ends the model's reply. A tapback means it has nothing to say.
+            let failed = results
+                .iter()
+                .any(|result| matches!(result, ToolResult::Error(_)));
+            let reacted = calls
+                .iter()
+                .any(|call| matches!(call, Ok(ToolCall::React { .. })));
+            if reacted && !failed {
+                break String::new();
+            }
+            Agent::push_results(&mut context, results);
+        };
+
+        let text = text.trim().to_string();
+        if !page_link_asked {
+            return Ok(text);
+        }
+        let link = self.page_link(username)?;
+        Ok(format!("{text}\n{link}").trim().to_string())
+    }
+
+    pub(super) async fn run_tool(
+        &self,
+        call: &std::result::Result<ToolCall, String>,
+        message: &UnansweredMessage,
+    ) -> Result<ToolResult> {
+        let call = match call {
+            Ok(call) => call,
+            Err(error) => return Ok(ToolResult::Error(error.clone())),
+        };
+        match call {
+            ToolCall::Save { urls, note } => self.save(message.id, urls, note.as_deref()).await,
+            ToolCall::React { emoji } => {
+                if !message.is_reminder() {
+                    self.linq.react(&message.event_id, *emoji).await?;
+                }
+                Ok(ToolResult::Done("ok".to_string()))
+            }
+            ToolCall::Remind(remind) => self.remind(remind, message.id),
+            ToolCall::Search(search) => self.search(search, message.turn()).await,
+            ToolCall::Cancel { id } => self.cancel(*id),
+            ToolCall::Settings { key, value } => self.apply_setting(key, value),
+            ToolCall::PageLink {} => Ok(ToolResult::Done(PAGE_LINK_ADDED.to_string())),
+        }
+    }
+
+    /// Why Satchel refuses `call`, if it does. Saving fetches the URL. A made-up URL can carry
+    /// the user's data to another site.
+    pub(super) fn refusal(
+        &self,
+        call: &ToolCall,
+        user_urls: &HashSet<String>,
+    ) -> Result<Option<String>> {
+        let ToolCall::Save { urls, .. } = call else {
+            return Ok(None);
+        };
+        for url in urls {
+            if !self.is_known_url(url, user_urls)? {
+                return Ok(Some(format!(
+                    "{url} is not in the user's messages or saves. Save only URLs the user sent."
+                )));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The URLs in `text` that the user did not send in the chat or save.
+    pub(super) fn unknown_urls(
+        &self,
+        text: &str,
+        user_urls: &HashSet<String>,
+    ) -> Result<Vec<String>> {
+        let (_, urls) = Link::split(text);
+        let mut unknown_urls = Vec::new();
+        for url in urls {
+            if !self.is_known_url(&url, user_urls)? {
+                unknown_urls.push(url);
+            }
+        }
+        Ok(unknown_urls)
+    }
+
+    /// Whether the user sent `url` in the chat, or saved it.
+    pub(super) fn is_known_url(&self, url: &str, user_urls: &HashSet<String>) -> Result<bool> {
+        let Some(link) = Link::find_all(url).pop() else {
+            return Ok(false);
+        };
+        let url = link.url.to_string();
+        if user_urls.contains(&url) {
+            return Ok(true);
+        }
+        // A note or a reminder is the model's words. Its text never counts.
+        let select_query = "SELECT 1 FROM saved WHERE content = ? AND media != 'note' LIMIT 1";
+        let found: Vec<serde_json::Value> = self
+            .sql
+            .exec(select_query, Some(vec![url.into()]))?
+            .to_array()?;
+        Ok(!found.is_empty())
+    }
+
+    // --- Tools -----------------------------------------------------------------------------------
+
+    pub(super) async fn save(
+        &self,
+        message_id: i64,
+        urls: &[String],
+        user_context: Option<&str>,
+    ) -> Result<ToolResult> {
+        let mut save_result = Vec::new();
+        if urls.is_empty() {
+            if let Some(user_context) = user_context {
+                let vector = self
+                    .agent
+                    .embed(Agent::SAVED_ITEM, user_context, None)
+                    .await?;
+                self.upsert_saved(message_id, &Media::note(user_context), None, Some(vector))?;
+                save_result.push(format!("- note: {user_context}"));
+            }
+        } else {
+            for url in urls {
+                let Some(link) = Link::find_all(url).pop() else {
+                    return Ok(ToolResult::Error(format!("{url} is not a URL")));
+                };
+                let media = Media::read(&link.url, user_context, &self.env, &self.agent).await;
+                let vector = self
+                    .agent
+                    .embed(
+                        Agent::SAVED_ITEM,
+                        &media.text,
+                        media.image_or_video.as_ref(),
+                    )
+                    .await?;
+                save_result.push(format!("- {url}: {}", media.text));
+                self.upsert_saved(message_id, &media, user_context, Some(vector))?;
+            }
+        }
+
+        if save_result.is_empty() {
+            return Ok(ToolResult::Error("nothing to save".to_string()));
+        }
+        Ok(ToolResult::Done(format!(
+            "ok. Search text:\n{}",
+            save_result.join("\n")
+        )))
+    }
+
+    pub(super) fn remind(&self, remind: &Remind, message_id: i64) -> Result<ToolResult> {
+        let saved_zone = self.time_zone()?;
+        let now = Timestamp::now().as_second();
+        if let (Some(zone), None) = (&remind.at_zone, &saved_zone) {
+            self.change_setting(&SettingChange::TimeZone(zone.clone()), now)?;
+            // The "Now:" line was in UTC. A date such as "tomorrow" worked out from it is right
+            // when the date in the user's zone is the same.
+            let utc_date = Timestamp::now().to_zoned_datetime(TimeZone::UTC).date();
+            let local_date = Timestamp::now().to_zoned_datetime(zone.clone()).date();
+            if utc_date != local_date {
+                return Ok(ToolResult::Error(format!(
+                "the time zone is saved, but `at` was worked out from UTC. Now: {}. Work out `at` again from this time and call remind again.",
+                    Self::time_and_turn(now, zone, None)?
+                )));
+            }
+        }
+
+        if remind.schedule.due_at <= now {
+            return Ok(ToolResult::Error(
+                "that time has already passed".to_string(),
+            ));
+        }
+
+        let id = match remind.id {
+            Some(id) => id,
+            None => {
+                self.upsert_saved(message_id, &Media::note(&remind.note), None, None)?
+                    .id
+            }
+        };
+        let reply = match self.reminder(id)? {
+            Some(old) => {
+                let zone = remind
+                    .at_zone
+                    .clone()
+                    .or(saved_zone)
+                    .unwrap_or(TimeZone::UTC);
+                format!(
+                    "ok, moved the \"{}\" reminder from {} to {}. Tell the user you changed it.",
+                    old.content,
+                    Self::time_and_turn(old.schedule.due_at, &zone, None)?,
+                    Self::time_and_turn(remind.schedule.due_at, &zone, None)?
+                )
+            }
+            None if remind.id.is_some() => {
+                return Ok(ToolResult::Error(NOT_PENDING.to_string()));
+            }
+            None => "ok".to_string(),
+        };
+
+        self.set_reminder(id, Some(&remind.schedule))?;
+        Ok(ToolResult::Done(reply))
+    }
+
+    pub(super) fn cancel(&self, id: i64) -> Result<ToolResult> {
+        let Some(reminder) = self.reminder(id)? else {
+            return Ok(ToolResult::Error(NOT_PENDING.to_string()));
+        };
+        self.set_reminder(id, None)?;
+        Ok(ToolResult::Done(format!(
+            "ok, canceled the \"{}\" reminder. Tell the user.",
+            reminder.content
+        )))
+    }
+
+    pub(super) fn apply_setting(&self, key: &str, value: &str) -> Result<ToolResult> {
+        let change = match SettingChange::parse(key, value) {
+            Ok(change) => change,
+            Err(error) => return Ok(ToolResult::Error(error)),
+        };
+        self.change_setting(&change, Timestamp::now().as_second())?;
+        let reply = match &change {
+            SettingChange::TimeZone(zone) => {
+                let now = Self::time_and_turn(Timestamp::now().as_second(), zone, None)?;
+                format!("ok. Now: {now}.")
+            }
+            SettingChange::Set { .. } => "ok".to_string(),
+            SettingChange::Remove { key } => format!("ok, removed {key}"),
+        };
+        Ok(ToolResult::Done(reply))
+    }
+}
