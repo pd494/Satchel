@@ -4,7 +4,7 @@ use hmac::{Hmac, Mac};
 use serde_json::{json, Value};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
-use worker::{Date, Env, Error, Fetch, Headers, Method, Request, RequestInit, Result};
+use worker::{Date, Env, Error, Fetch, Headers, Method, Request, RequestInit, Response, Result};
 
 const API: &str = "https://api.linqapp.com/api/partner/v3";
 const MAX_WEBHOOK_BYTES: u64 = 1_000_000;
@@ -22,6 +22,7 @@ pub struct InboundMessage {
     pub space_id: String,
     pub text: String,
     pub event_id: String,
+    pub swiped_on: Option<String>,
 }
 
 pub struct LinqWebhook;
@@ -65,6 +66,25 @@ impl LinqClient {
             .await
     }
 
+    pub async fn thread(&self, swiped_on: &str, event_id: &str) -> Result<String> {
+        let path = format!("messages/{swiped_on}/thread");
+        let mut response = self.request(Method::Get, &path, None).await?;
+        let thread: Value = response.json().await?;
+        let mut lines = vec!["This text is a swipe reply in this iMessage thread:".to_string()];
+        for message in thread["messages"].as_array().into_iter().flatten() {
+            if message["id"] == event_id {
+                break;
+            }
+            let sender = if message["is_from_me"] == true {
+                "Satchel"
+            } else {
+                "user"
+            };
+            lines.push(format!("{sender}: {}", InboundMessage::text(message)));
+        }
+        Ok(lines.join("\n"))
+    }
+
     pub async fn react(&self, message_id: &str, tapback: Tapback) -> Result<()> {
         let kind = match tapback {
             Tapback::Like => "like",
@@ -87,14 +107,16 @@ impl LinqClient {
     pub async fn typing(&self, space_id: &str, on: bool) -> Result<()> {
         let method = if on { Method::Post } else { Method::Delete };
         self.request(method, &format!("chats/{space_id}/typing"), None)
-            .await
+            .await?;
+        Ok(())
     }
 
     async fn post(&self, path: &str, body: Option<Value>) -> Result<()> {
-        self.request(Method::Post, path, body).await
+        self.request(Method::Post, path, body).await?;
+        Ok(())
     }
 
-    async fn request(&self, method: Method, path: &str, body: Option<Value>) -> Result<()> {
+    async fn request(&self, method: Method, path: &str, body: Option<Value>) -> Result<Response> {
         let headers = Headers::new();
         headers.set("Authorization", &format!("Bearer {}", self.api_key))?;
         headers.set("Content-Type", "application/json")?;
@@ -108,7 +130,7 @@ impl LinqClient {
             .await?;
         let status = response.status_code();
         if (200..300).contains(&status) {
-            return Ok(());
+            return Ok(response);
         }
         Err(Error::RustError(format!(
             "Linq {path} failed: http {status} {}",
@@ -176,18 +198,7 @@ impl InboundMessage {
         if payload["event_type"] != "message.received" || data["chat"]["is_group"] != false {
             return None;
         }
-        let mut texts = Vec::new();
-        for part in data["parts"].as_array()? {
-            let text = match part["type"].as_str() {
-                Some("text" | "link") => part["value"].as_str(),
-                Some("media") => part["url"].as_str(),
-                _ => None,
-            };
-            if let Some(text) = text {
-                texts.push(text);
-            }
-        }
-        let text = texts.join("\n");
+        let text = Self::text(data);
         if text.is_empty() {
             return None;
         }
@@ -197,6 +208,22 @@ impl InboundMessage {
             space_id: field("/chat/id")?,
             text,
             event_id: field("/id")?,
+            swiped_on: field("/reply_to/message_id"),
         })
+    }
+
+    fn text(message: &Value) -> String {
+        let mut texts = Vec::new();
+        for part in message["parts"].as_array().into_iter().flatten() {
+            let text = match part["type"].as_str() {
+                Some("text" | "link") => part["value"].as_str(),
+                Some("media") => part["url"].as_str(),
+                _ => None,
+            };
+            if let Some(text) = text {
+                texts.push(text);
+            }
+        }
+        texts.join("\n")
     }
 }
