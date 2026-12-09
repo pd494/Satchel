@@ -19,6 +19,15 @@ impl Satchel {
         ]);
         let mut context = vec![json!({ "role": "system", "content": system_prompt })];
         for row in chat {
+            if let Some(tools) = &row.tools {
+                let calls: Vec<Value> = serde_json::from_str(tools)?;
+                let mut results = Vec::new();
+                for call in &calls {
+                    results.push(json!({ "type": "tool_result", "tool_use_id": call["id"], "content": "done" }));
+                }
+                context.push(json!({ "role": "assistant", "content": calls }));
+                context.push(json!({ "role": "user", "content": results }));
+            }
             if !row.content.is_empty() {
                 let content = match &row.thread {
                     Some(thread) => format!("{thread}\n\n{}", row.content),

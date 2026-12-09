@@ -72,16 +72,19 @@ impl Satchel {
             self.show_typing(space_id, true).await;
             let reply = match username {
                 Some(username) => self.run_agent(&messages_to_answer, &username).await,
-                None => self.onboard(&messages_to_answer, newest_message).await,
+                None => self
+                    .onboard(&messages_to_answer, newest_message)
+                    .await
+                    .map(|text| (text, None)),
             };
-            let text = match reply {
-                Ok(text) => text,
+            let (text, tools) = match reply {
+                Ok(reply) => reply,
                 Err(error) => {
                     console_error!("reply failed: {error}");
                     if newest_message.is_reminder() {
-                        newest_message.content.clone()
+                        (newest_message.content.clone(), None)
                     } else {
-                        SORRY.to_string()
+                        (SORRY.to_string(), None)
                     }
                 }
             };
@@ -96,10 +99,11 @@ impl Satchel {
             self.sql
                 .exec(answered_query, Some(vec![newest_message.id.into()]))?;
             let insert_query =
-                "INSERT INTO messages (role, reply_to, content) VALUES ('assistant', ?, ?)";
+                "INSERT INTO messages (role, reply_to, content, tools) VALUES ('assistant', ?, ?, ?)";
             let values = vec![
                 newest_message.event_id.as_str().into(),
                 text.as_str().into(),
+                tools.as_deref().into(),
             ];
             self.sql.exec(insert_query, Some(values))?;
 

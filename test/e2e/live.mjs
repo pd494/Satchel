@@ -285,6 +285,16 @@ const SCENARIOS = [
     ],
     saved: [photo.url, plumberMemo.url, hikeVideo.url],
     notes: null,
+    name: "earlier-saves",
+    intent: "Trust the saves of earlier turns. Do not save them again or bring them up.",
+    cases: [
+      ["es-locker", "remember my gym locker is 42", "text-only", ""],
+      ["es-bike", "remember my bike lock code is 7788", "text-only", ""],
+      ["es-couch", "the couch from article is $1,450", "text-only", "", { judge: "The reply is only about the couch. It does not mention the gym locker or the bike lock." }],
+      ["es-book", BOOK, "tapback", ""],
+    ],
+    saved: [BOOK],
+    notes: ["locker", "7788", "couch"],
   },
   {
     name: "link-question",
