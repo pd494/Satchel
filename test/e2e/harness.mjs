@@ -36,10 +36,12 @@ export function readJson(req) {
 }
 
 
-/** The fake Linq and its file host. `requests` holds every request except marking the chat read
- * and file downloads. Set `refuseNextSend` to answer the next message send with a 500. */
+/** The fake Linq and its file host. `requests` holds every request except marking the chat read,
+ * file downloads, and thread reads. `received` holds each webhook message by its id, with the
+ * first message of its thread as `root`, for thread reads. Set `refuseNextSend` to answer the next message send with a 500. */
 export const linq = {
   requests: [],
+  received: new Map(),
   refused: 0,
   refuseNextSend: false,
   server: createServer(async (req, res) => {
@@ -48,6 +50,12 @@ export const linq = {
       const path = new URL(`files/${download[1]}`, import.meta.url);
       if (!existsSync(path)) return res.writeHead(404).end();
       return res.writeHead(200, { "content-type": "application/octet-stream" }).end(readFileSync(path));
+    }
+    const thread = req.url.match(/\/messages\/([^/]+)\/thread$/);
+    if (thread) {
+      const root = linq.received.get(thread[1]).root;
+      const messages = [...linq.received.values()].filter((message) => message.root === root);
+      return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ messages }));
     }
     const body = await readJson(req);
     if (linq.refuseNextSend && req.url.endsWith("/messages")) {
@@ -198,15 +206,24 @@ export function username() {
   return `e2e-${randomUUID().slice(0, 8)}`;
 }
 
-/** Posts `message` from `user` as a Linq webhook, signed unless `signature` is given. */
-export async function webhook(user, message, { eventId = `e2e-${randomUUID()}`, group = false, signature } = {}) {
+/** Posts `message` from `user` as a Linq webhook, signed unless `signature` is given. `replyTo` is
+ * the id of the message it swipe-replies to. */
+export async function webhook(user, message, { eventId = `e2e-${randomUUID()}`, group = false, signature, replyTo } = {}) {
   const part = message.includes("/attachments/partners/")
     ? { type: "media", url: message }
     : { type: "text", value: message };
   const body = JSON.stringify({
     event_type: "message.received",
-    data: { id: eventId, chat: { id: user.chat, is_group: group }, sender_handle: { handle: user.sender }, parts: [part] },
+    data: {
+      id: eventId,
+      chat: { id: user.chat, is_group: group },
+      sender_handle: { handle: user.sender },
+      parts: [part],
+      reply_to: replyTo ? { message_id: replyTo } : null,
+    },
   });
+  const root = replyTo ? linq.received.get(replyTo).root : eventId;
+  linq.received.set(eventId, { id: eventId, is_from_me: false, parts: [part], root });
   const id = `msg_${randomUUID()}`;
   const timestamp = String(Math.floor(Date.now() / 1000));
   signature ??= `v1,${createHmac("sha256", WEBHOOK_KEY).update(`${id}.${timestamp}.${body}`).digest("base64")}`;

@@ -109,6 +109,7 @@ const longRamble = (n) => [0, 1, 2, 3, 4, 5].map((k) => ramble(2 + ((n * 6 + k) 
 // `visibility`: "public" or "private", what the user's page is to a browser that is not signed in.
 // `judge`: a rule the reply must meet, for what words alone cannot check. The model grades the reply
 // against it and may answer "unknown", which passes.
+// `replyTo`: the message is a swipe reply to the message of this earlier case.
 // `duplicate`: Linq delivers the message again, with the same event id, after Satchel replied.
 // Satchel must not reply again.
 //
@@ -218,6 +219,72 @@ const SCENARIOS = [
     notes: ["4521", "sunflower88", "3317"],
   },
   {
+    name: "swipe-reply",
+    intent: "Apply a swipe reply to the message it replies to, not to the newest one.",
+    chain: true,
+    cases: [
+      ["swipe-locker", "remember my gym locker is 42", "any", ""],
+      ["swipe-bike", "remember my bike lock code is 7788", "any", ""],
+      ["swipe-change-locker", "change it to 51", "any", "", { replyTo: "swipe-locker" }],
+      ["swipe-recall-locker", "what's my gym locker number?", "text-only", "51", { judge: "The reply says the gym locker is 51 now. It does not ask which one changed." }],
+      ["swipe-recall-bike", "what's my bike lock code?", "text-only", "7788", { judge: "The reply says the bike lock code is 7788 now. It does not ask which one changed." }],
+    ],
+    notes: null,
+  },
+  {
+    name: "swipe-long-thread",
+    intent: "Read a long swipe-reply thread on a photo, and a swipe reply on a voice memo.",
+    chain: true,
+    cases: [
+      ["thread-photo", photo.url, "any", ""],
+      ["thread-memo", plumberMemo.url, "any", ""],
+      ["thread-living-room", "this is the print i want for the living room", "any", "", { replyTo: "thread-photo" }],
+      ["thread-price", "it's $120 from society6", "any", "", { replyTo: "thread-living-room" }],
+      ["thread-chatter", ["lol", "idk if it matches the couch tho", "the couch is kinda green", "maybe the frame should be black", "or white idk", "honestly i have been staring at this print for like three days and i still cannot decide if it is too loud for the room, my roommate thinks it is fine but she also thought the orange rug was fine so", "ugh decisions", "my sister said it's ugly", "she has no taste"], "any", "", { replyTo: "thread-price" }],
+      ["thread-bedroom", "actually it's for the bedroom not the living room", "any", "", { replyTo: "thread-photo" }],
+      ["thread-memo-number", "his number is 555-0142", "any", "", { replyTo: "thread-memo" }],
+      ["thread-recall-room", "what room is that print for?", "text-only", "bedroom"],
+      ["thread-recall-price", "how much was the print?", "text-only", "120"],
+      ["thread-recall-number", "whats the plumbers number", "text-only", "555-0142"],
+    ],
+    saved: [photo.url, plumberMemo.url],
+    notes: null,
+  },
+  {
+    name: "swipe-after-compaction",
+    intent: "Apply swipe replies to old messages after a long chat pushed them into the summary.",
+    chain: true,
+    cases: [
+      ["sc-locker", "remember my gym locker is 42", "any", ""],
+      ["sc-bike", "remember my bike lock code is 7788", "any", ""],
+      ["sc-couch", "the couch from article is $1,450", "any", ""],
+      ["sc-couch-color", "the color is called forest", "any", "", { replyTo: "sc-couch" }],
+      ["sc-noise", Array.from({ length: 40 }, (_, n) => longRamble(n)), "any", ""],
+      ["sc-change-locker", "change it to 51", "any", "", { replyTo: "sc-locker" }],
+      ["sc-couch-price", "how much was it?", "text-only", "1,450", { replyTo: "sc-couch-color" }],
+      ["sc-recall-locker", "what's my gym locker number?", "text-only", "51", { judge: "The reply says the gym locker is 51 now. It does not ask which one changed." }],
+      ["sc-recall-bike", "what's my bike lock code?", "text-only", "7788", { judge: "The reply says the bike lock code is 7788 now. It does not ask which one changed." }],
+    ],
+    notes: null,
+  },
+  {
+    name: "swipe-media-thread-after-compaction",
+    intent: "Answer swipe replies on a long thread of a photo, a voice memo, a video, and texts, after a long chat pushed it into the summary.",
+    chain: true,
+    cases: [
+      ["mt-receipt", photo.url, "any", ""],
+      ["mt-receipt-note", "deposit for the move, they said the balance is $640 on move day", "any", "", { replyTo: "mt-receipt" }],
+      ["mt-memo", plumberMemo.url, "any", "", { replyTo: "mt-receipt-note" }],
+      ["mt-memo-note", "that's the plumber my landlord booked, he checks the sink before we move out", "any", "", { replyTo: "mt-memo" }],
+      ["mt-video", hikeVideo.url, "any", "", { replyTo: "mt-memo-note" }],
+      ["mt-chatter", ["lol this thread is a mess", "ok so the movers come the morning after the hike", "honestly i have been dreading this move for weeks, the boxes are everywhere and my roommate keeps saying we have time but we really do not, the kitchen alone is going to take a full day", "whatever"], "any", "", { replyTo: "mt-video" }],
+      ["mt-noise", Array.from({ length: 40 }, (_, n) => longRamble(n)), "any", ""],
+      ["mt-ask-balance", "how much do i still owe them?", "text-only", "640", { replyTo: "mt-receipt" }],
+      ["mt-ask-plumber", "when is he coming?", "text", "thursday", { replyTo: "mt-memo-note" }],
+      ["mt-ask-meeting", "where were we meeting after this?", "text", "pelican", { replyTo: "mt-video" }],
+    ],
+    saved: [photo.url, plumberMemo.url, hikeVideo.url],
+    notes: null,
     name: "earlier-saves",
     intent: "Trust the saves of earlier turns. Do not save them again or bring them up.",
     cases: [
@@ -568,8 +635,8 @@ function fill(text, user) {
 }
 
 /** Sends `message` from `user` as a signed Linq webhook for case `name`. Returns its event id. */
-async function send(user, name, message) {
-  const { eventId, response } = await webhook(user, fill(message, user), { eventId: `eval:${name}:${randomUUID()}` });
+async function send(user, name, message, replyTo) {
+  const { eventId, response } = await webhook(user, fill(message, user), { eventId: `eval:${name}:${randomUUID()}`, replyTo });
   if (!response.ok) throw new Error(`webhook returned ${response.status}: ${await response.text()}`);
   return eventId;
 }
@@ -965,13 +1032,16 @@ async function runScenario(scenario) {
   if (scenario.claim !== false) await claim(user, user.name, scenario.name);
   if (scenario.taken) await claimTaken();
   let broken = false;
+  const sentByCase = new Map();
   for (const [name, message, kind, needle, after] of scenario.cases) {
     results.set(name, { scenario: scenario.name, verdict: "pass", reason: null, reply: null, message, expected: expected(kind, needle, after) });
     const socket = after?.live ? await live(user.name, after.live === "owner" ? sessionCookies.get(user.name) : null) : null;
     const start = linq.requests.length;
     const sentIds = [];
-    for (const text of message === null ? [] : [message].flat()) sentIds.push(await send(user, name, text));
+    const replyTo = after?.replyTo ? sentByCase.get(after.replyTo) : undefined;
+    for (const text of message === null ? [] : [message].flat()) sentIds.push(await send(user, name, text, replyTo));
     const sent = sentIds.at(-1) ?? null;
+    sentByCase.set(name, sent);
     const requests = await reply(start);
     let duplicateReason = null;
     if (after?.duplicate) {

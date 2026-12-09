@@ -15,6 +15,7 @@ use worker::{
 const PAGE_DOMAIN: &str = "textsatchel.com";
 const EVENT_ID_HEADER: &str = "x-event-id";
 const SPACE_ID_HEADER: &str = "x-space-id";
+const SWIPED_ON_HEADER: &str = "x-swiped-on";
 const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; \
     style-src 'self' 'unsafe-inline' https://api.fontshare.com; font-src https://cdn.fontshare.com; \
     img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; \
@@ -61,6 +62,9 @@ impl Api {
         let headers = Headers::new();
         headers.set(EVENT_ID_HEADER, &message.event_id)?;
         headers.set(SPACE_ID_HEADER, &message.space_id)?;
+        if let Some(swiped_on) = &message.swiped_on {
+            headers.set(SWIPED_ON_HEADER, swiped_on)?;
+        }
         let request = Request::new_with_init(
             "https://do/",
             RequestInit::new()

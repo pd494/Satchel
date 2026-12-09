@@ -26,7 +26,7 @@ impl Satchel {
             if let Some(urls) = &reminder.urls {
                 content.push_str(&format!("\n{urls}"));
             }
-            self.save_user_message(&event_id, &content)?;
+            self.save_user_message(&event_id, &content, None)?;
 
             // A repeating reminder moves to its first time after now, unless that is past
             // `until_at`. Any other reminder is done.

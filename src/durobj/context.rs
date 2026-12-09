@@ -29,7 +29,11 @@ impl Satchel {
                 context.push(json!({ "role": "user", "content": results }));
             }
             if !row.content.is_empty() {
-                context.push(json!({ "role": row.role, "content": row.content }));
+                let content = match &row.thread {
+                    Some(thread) => format!("{thread}\n\n{}", row.content),
+                    None => row.content.clone(),
+                };
+                context.push(json!({ "role": row.role, "content": content }));
             }
         }
 
