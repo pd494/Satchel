@@ -20,13 +20,8 @@ impl Satchel {
         let mut context = vec![json!({ "role": "system", "content": system_prompt })];
         for row in chat {
             if let Some(tools) = &row.tools {
-                let calls: Vec<Value> = serde_json::from_str(tools)?;
-                let mut results = Vec::new();
-                for call in &calls {
-                    results.push(json!({ "type": "tool_result", "tool_use_id": call["id"], "content": "done" }));
-                }
-                context.push(json!({ "role": "assistant", "content": calls }));
-                context.push(json!({ "role": "user", "content": results }));
+                let tool_messages: Vec<Value> = serde_json::from_str(tools)?;
+                context.extend(tool_messages);
             }
             if !row.content.is_empty() {
                 let content = match &row.thread {
@@ -119,6 +114,7 @@ impl Satchel {
             .map_or(0, |summary| summary.text.chars().count());
         for row in &chat_after_summary {
             chars += row.content.chars().count();
+            chars += row.tools.as_ref().map_or(0, |tools| tools.chars().count());
         }
         if chars / 4 < COMPACT_AT_TOKENS || chat_after_summary.len() <= KEEP_RECENT {
             return Ok(());

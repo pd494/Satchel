@@ -7,7 +7,7 @@ use worker::Result;
 
 // `messages`: every text the user sent and every reply. `sent` on a user message means it was
 // answered, by its own reply or a later one. `thread` on a swipe reply: the iMessage thread it
-// replies in. `tools` on a reply: the model's `tool_use` blocks that made it.
+// replies in. `tools` on a reply: the tool calls that made it and their results.
 // +----+-----------+------------------+----------+----------+------+------------+
 // | id | role      | content          | event_id | reply_to | sent | created_at |
 // +----+-----------+------------------+----------+----------+------+------------+
@@ -36,6 +36,7 @@ pub struct UnansweredMessage {
     pub id: i64,
     pub event_id: String,
     pub content: String,
+    pub thread: Option<String>,
     pub created_at: i64,
 }
 

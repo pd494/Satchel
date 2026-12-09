@@ -173,9 +173,9 @@ impl ToolCall {
             },
             {
                 "name": "save",
-                "description": "Save links and files from the newest messages, or a note to remember. Returns each item's search text.",
+                "description": "Save links and files from the newest messages, or a note: something the user told you. Returns each item's search text.",
                 "input_schema": { "type": "object", "required": ["urls"], "properties": {
-                    "urls": { "type": "array", "items": { "type": "string" }, "description": "URLs exactly as they appear in the newest messages. Use a URL from an earlier message only when the user is now telling you what it is." },
+                    "urls": { "type": "array", "items": { "type": "string" }, "description": "URLs exactly as they appear in the newest messages. Use a URL from an earlier message only when the user is now telling you what it is. Send [] for a note." },
                     "note": { "type": "string", "description": "The user's words, as they wrote them. With urls, they are saved with those links or files. Without urls, they are saved as a note." },
                 }},
             },

@@ -125,9 +125,14 @@ impl Satchel {
                 };
                 parts.push(part);
             }
+            let reply_to = if newest_message.thread.is_some() {
+                Some(newest_message.event_id.as_str())
+            } else {
+                None
+            };
             for (i, part) in parts.into_iter().enumerate() {
                 let part_id = format!("{}:{i}", newest_message.event_id);
-                self.linq.send(space_id, &part_id, part).await?;
+                self.linq.send(space_id, &part_id, part, reply_to).await?;
             }
         }
 

@@ -83,7 +83,7 @@ impl Agent {
             "system": system["content"],
             "messages": messages,
             "max_tokens": MAX_TOKENS,
-            "output_config": { "effort": "low" },
+            "output_config": { "effort": "medium" },
         });
         // None: the model gets the tools and answers with text or tool calls.
         // Some: the model gets no tools and answers with JSON in the schema's shape.
