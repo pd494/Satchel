@@ -10,12 +10,13 @@ impl Satchel {
         &self,
         texts: &[UnansweredMessage],
         username: &str,
-    ) -> Result<String> {
+    ) -> Result<(String, Option<String>)> {
         let message = texts.last().expect("a reply answers a text");
         let summary = self.summary()?;
         let through = summary.as_ref().map(|summary| summary.through);
         let chat = self.chat(through, Some(message.turn()))?;
         let mut context = self.context(summary.as_ref(), &chat)?;
+        let context_before_run = context.len();
 
         // Satchel fetches and sends only the URLs the user sent in the chat, and saved URLs. A due
         // reminder is a user message, but the model wrote its note.
@@ -111,12 +112,30 @@ impl Satchel {
             Agent::push_results(&mut context, results);
         };
 
+        // The calls of this run. Later turns see them.
+        let mut calls_made = Vec::new();
+        for model_message in &context[context_before_run..] {
+            if model_message["role"] != "assistant" {
+                continue;
+            }
+            for block in model_message["content"].as_array().into_iter().flatten() {
+                if block["type"] == "tool_use" {
+                    calls_made.push(block.clone());
+                }
+            }
+        }
+        let tools = if calls_made.is_empty() {
+            None
+        } else {
+            Some(Value::Array(calls_made).to_string())
+        };
+
         let text = text.trim().to_string();
         if !page_link_asked {
-            return Ok(text);
+            return Ok((text, tools));
         }
         let link = self.page_link(username)?;
-        Ok(format!("{text}\n{link}").trim().to_string())
+        Ok((format!("{text}\n{link}").trim().to_string(), tools))
     }
 
     pub(super) async fn run_tool(
