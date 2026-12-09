@@ -1,7 +1,7 @@
 use crate::agent::Agent;
 use crate::linq::{LinqClient, Part};
 use crate::media::{Kind, Link, Media};
-use crate::tools::{Remind, Search, ToolCall, ToolResult};
+use crate::tools::{Remind, Search, Tapback, ToolCall, ToolResult};
 use crate::usernames::Usernames;
 use crate::{EVENT_ID_HEADER, PAGE_DOMAIN, SPACE_ID_HEADER};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
