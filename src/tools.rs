@@ -166,14 +166,14 @@ impl ToolCall {
         json!([
             {
                 "name": "react",
-                "description": "Tapback the user's newest message.",
+                "description": "Send a tapback on the user's newest message. A tapback is your whole reply. Satchel sends no text after it.",
                 "input_schema": { "type": "object", "required": ["emoji"], "properties": {
-                    "emoji": { "type": "string", "enum": ["👍", "❤️", "👎", "😂", "‼️", "❓"] },
+                    "emoji": { "type": "string", "enum": ["👍", "❤️", "👎", "😂", "‼️", "❓"], "description": "👍 confirms saved links and files. Otherwise, the tapback that fits the user's message." },
                 }},
             },
             {
                 "name": "save",
-                "description": "Save links and files from the newest messages, or a note: something the user told you. Returns each item's search text.",
+                "description": "Save links and files from the newest messages, or a note: something the user told you.",
                 "input_schema": { "type": "object", "required": ["urls"], "properties": {
                     "urls": { "type": "array", "items": { "type": "string" }, "description": "URLs exactly as they appear in the newest messages. Use a URL from an earlier message only when the user is now telling you what it is. Send [] for a note." },
                     "note": { "type": "string", "description": "The user's words, as they wrote them. With urls, they are saved with those links or files. Without urls, they are saved as a note." },
@@ -192,7 +192,7 @@ impl ToolCall {
                 "name": "remind",
                 "description": "Set a reminder, or move a pending one.",
                 "input_schema": { "type": "object", "required": ["note"], "properties": {
-                    "id": { "type": "integer", "description": "To move a pending reminder: its id from the \"Pending reminders\" list. Its note stays the same. Omit it to set a new reminder." },
+                    "id": { "type": "integer", "description": "To move a pending reminder: its id from the \"Pending reminders\" list. Send its `repeat` and `until` again, unless the user changes them. Its note stays the same. To change the note, cancel the reminder and set a new one. Omit it to set a new reminder." },
                     "note": { "type": "string", "description": "What to remind the user about, in their words." },
                     "at": { "type": "string", "description": "For a clock time or date (\"at 3\", \"friday 9 am\"): the local date and time to fire, no offset, such as 2026-11-24T09:00:00. Send exactly one of `at` or `after`." },
                     "after": { "type": "string", "description": "For an amount of time from now (\"in 1 minute\", \"in 3 months\"): an ISO 8601 duration. PT30S = 30 seconds, PT1M = 1 minute, PT2H = 2 hours, P3D = 3 days, P3M = 3 months. Send exactly one of `at` or `after`." },
