@@ -134,15 +134,17 @@ impl Satchel {
         Ok(rows.pop())
     }
 
-    pub(super) fn save_user_message(&self, event_id: &str, content: &str) -> Result<()> {
-        let insert_query = "INSERT OR IGNORE INTO messages (role, event_id, content) \
-            VALUES ('user', ?, ?)";
+    pub(super) fn save_user_message(
+        &self,
+        event_id: &str,
+        content: &str,
+        thread: Option<&str>,
+    ) -> Result<()> {
+        let insert_query = "INSERT OR IGNORE INTO messages (role, event_id, content, thread) \
+            VALUES ('user', ?, ?, ?)";
         self.sql.exec(
             insert_query,
-            Some(vec![
-                SqlStorageValue::String(event_id.to_string()),
-                SqlStorageValue::String(content.to_string()),
-            ]),
+            Some(vec![event_id.into(), content.into(), thread.into()]),
         )?;
         Ok(())
     }

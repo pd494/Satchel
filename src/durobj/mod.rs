@@ -3,7 +3,7 @@ use crate::linq::{LinqClient, Part};
 use crate::media::{Kind, Link, Media};
 use crate::tools::{Remind, Search, ToolCall, ToolResult};
 use crate::usernames::Usernames;
-use crate::{EVENT_ID_HEADER, PAGE_DOMAIN, SPACE_ID_HEADER};
+use crate::{EVENT_ID_HEADER, PAGE_DOMAIN, REPLY_TO_HEADER, SPACE_ID_HEADER};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use jiff::{tz::TimeZone, Timestamp};
 use serde::Deserialize;
@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 use worker::{
     console_error, durable_object, DurableObject, Env, Error, Method, Request, Response, Result,
-    SqlStorage, SqlStorageValue, State, WebSocket, WebSocketIncomingMessage, WebSocketPair,
+    SqlStorage, State, WebSocket, WebSocketIncomingMessage, WebSocketPair,
 };
 
 mod context;
@@ -129,7 +129,11 @@ impl Satchel {
             self.close_connections();
         }
 
-        self.save_user_message(&event_id, &text)?;
+        let thread = match req.headers().get(REPLY_TO_HEADER)? {
+            Some(reply_to) => Some(self.linq.thread(&reply_to, &event_id).await?),
+            None => None,
+        };
+        self.save_user_message(&event_id, &text, thread.as_deref())?;
         let debounced = Timestamp::now().as_second() + DEBOUNCE;
         let wake_at = self
             .get_next_reminder_at()?

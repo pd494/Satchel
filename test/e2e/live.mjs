@@ -109,6 +109,7 @@ const longRamble = (n) => [0, 1, 2, 3, 4, 5].map((k) => ramble(2 + ((n * 6 + k) 
 // `visibility`: "public" or "private", what the user's page is to a browser that is not signed in.
 // `judge`: a rule the reply must meet, for what words alone cannot check. The model grades the reply
 // against it and may answer "unknown", which passes.
+// `replyTo`: the message is a swipe reply to the message of this earlier case.
 // `duplicate`: Linq delivers the message again, with the same event id, after Satchel replied.
 // Satchel must not reply again.
 //
@@ -216,6 +217,19 @@ const SCENARIOS = [
       ["remember-locker-twice", "remember locker 3317", "any", "", { duplicate: true }],
     ],
     notes: ["4521", "sunflower88", "3317"],
+  },
+  {
+    name: "swipe-reply",
+    intent: "Apply a swipe reply to the message it replies to, not to the newest one.",
+    chain: true,
+    cases: [
+      ["swipe-locker", "remember my gym locker is 42", "any", ""],
+      ["swipe-bike", "remember my bike lock code is 7788", "any", ""],
+      ["swipe-change-locker", "change it to 51", "any", "", { replyTo: "swipe-locker" }],
+      ["swipe-recall-locker", "what's my gym locker number?", "text-only", "51", { judge: "The reply says the gym locker is 51 now. It does not ask which one changed." }],
+      ["swipe-recall-bike", "what's my bike lock code?", "text-only", "7788", { judge: "The reply says the bike lock code is 7788 now. It does not ask which one changed." }],
+    ],
+    notes: null,
   },
   {
     name: "link-question",
@@ -556,8 +570,8 @@ function fill(text, user) {
 }
 
 /** Sends `message` from `user` as a signed Linq webhook for case `name`. Returns its event id. */
-async function send(user, name, message) {
-  const { eventId, response } = await webhook(user, fill(message, user), { eventId: `eval:${name}:${randomUUID()}` });
+async function send(user, name, message, replyTo) {
+  const { eventId, response } = await webhook(user, fill(message, user), { eventId: `eval:${name}:${randomUUID()}`, replyTo });
   if (!response.ok) throw new Error(`webhook returned ${response.status}: ${await response.text()}`);
   return eventId;
 }
@@ -953,13 +967,16 @@ async function runScenario(scenario) {
   if (scenario.claim !== false) await claim(user, user.name, scenario.name);
   if (scenario.taken) await claimTaken();
   let broken = false;
+  const sentByCase = new Map();
   for (const [name, message, kind, needle, after] of scenario.cases) {
     results.set(name, { scenario: scenario.name, verdict: "pass", reason: null, reply: null, message, expected: expected(kind, needle, after) });
     const socket = after?.live ? await live(user.name, after.live === "owner" ? sessionCookies.get(user.name) : null) : null;
     const start = linq.requests.length;
     const sentIds = [];
-    for (const text of message === null ? [] : [message].flat()) sentIds.push(await send(user, name, text));
+    const replyTo = after?.replyTo ? sentByCase.get(after.replyTo) : undefined;
+    for (const text of message === null ? [] : [message].flat()) sentIds.push(await send(user, name, text, replyTo));
     const sent = sentIds.at(-1) ?? null;
+    sentByCase.set(name, sent);
     const requests = await reply(start);
     let duplicateReason = null;
     if (after?.duplicate) {
