@@ -205,7 +205,7 @@ impl Satchel {
     /// The unanswered messages one reply answers, oldest first: the texts sent together. A due
     /// reminder is a turn of its own.
     pub(super) fn get_messages_to_answer(&self) -> Result<Vec<UnansweredMessage>> {
-        let select_query = "SELECT id, event_id, content, created_at FROM messages \
+        let select_query = "SELECT id, event_id, content, thread, created_at FROM messages \
             WHERE role = 'user' AND sent = 0 ORDER BY id";
         let unanswered: Vec<UnansweredMessage> = self.sql.exec(select_query, None)?.to_array()?;
         let mut turn = Vec::new();

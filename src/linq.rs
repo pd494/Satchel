@@ -49,7 +49,13 @@ impl LinqClient {
         Ok(Self { api, api_key })
     }
 
-    pub async fn send(&self, space_id: &str, idempotency_key: &str, part: Part) -> Result<()> {
+    pub async fn send(
+        &self,
+        space_id: &str,
+        idempotency_key: &str,
+        part: Part,
+        reply_to: Option<&str>,
+    ) -> Result<()> {
         let part = match part {
             Part::Text(text) => json!({ "type": "text", "value": text }),
             Part::Link(url) => json!({ "type": "link", "value": url }),
@@ -61,7 +67,11 @@ impl LinqClient {
                     .await;
             }
         };
-        let body = json!({ "message": { "parts": [part], "idempotency_key": idempotency_key } });
+        let mut body =
+            json!({ "message": { "parts": [part], "idempotency_key": idempotency_key } });
+        if let Some(reply_to) = reply_to {
+            body["message"]["reply_to"] = json!({ "message_id": reply_to });
+        }
         self.post(&format!("chats/{space_id}/messages"), Some(body))
             .await
     }
