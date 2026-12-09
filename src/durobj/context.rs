@@ -19,14 +19,13 @@ impl Satchel {
         ]);
         let mut context = vec![json!({ "role": "system", "content": system_prompt })];
         for row in chat {
-            if row.content.is_empty() {
-                continue;
+            if !row.content.is_empty() {
+                let content = match &row.thread {
+                    Some(thread) => format!("{thread}\n\n{}", row.content),
+                    None => row.content.clone(),
+                };
+                context.push(json!({ "role": row.role, "content": content }));
             }
-            let content = match &row.thread {
-                Some(thread) => format!("{thread}\n\n{}", row.content),
-                None => row.content.clone(),
-            };
-            context.push(json!({ "role": row.role, "content": content }));
         }
 
         // The time and the pending reminders sit after the newest messages.

@@ -22,7 +22,7 @@ pub struct InboundMessage {
     pub space_id: String,
     pub text: String,
     pub event_id: String,
-    pub reply_to: Option<String>,
+    pub swiped_on: Option<String>,
 }
 
 pub struct LinqWebhook;
@@ -66,8 +66,8 @@ impl LinqClient {
             .await
     }
 
-    pub async fn thread(&self, reply_to: &str, event_id: &str) -> Result<String> {
-        let path = format!("messages/{reply_to}/thread");
+    pub async fn thread(&self, swiped_on: &str, event_id: &str) -> Result<String> {
+        let path = format!("messages/{swiped_on}/thread");
         let mut response = self.request(Method::Get, &path, None).await?;
         let thread: Value = response.json().await?;
         let mut lines = vec!["This text is a swipe reply in this iMessage thread:".to_string()];
@@ -80,13 +80,7 @@ impl LinqClient {
             } else {
                 "user"
             };
-            let mut texts = Vec::new();
-            for part in message["parts"].as_array().into_iter().flatten() {
-                if let Some(text) = InboundMessage::part_text(part) {
-                    texts.push(text);
-                }
-            }
-            lines.push(format!("{sender}: {}", texts.join("\n")));
+            lines.push(format!("{sender}: {}", InboundMessage::text(message)));
         }
         Ok(lines.join("\n"))
     }
@@ -204,13 +198,7 @@ impl InboundMessage {
         if payload["event_type"] != "message.received" || data["chat"]["is_group"] != false {
             return None;
         }
-        let mut texts = Vec::new();
-        for part in data["parts"].as_array()? {
-            if let Some(text) = Self::part_text(part) {
-                texts.push(text);
-            }
-        }
-        let text = texts.join("\n");
+        let text = Self::text(data);
         if text.is_empty() {
             return None;
         }
@@ -220,15 +208,22 @@ impl InboundMessage {
             space_id: field("/chat/id")?,
             text,
             event_id: field("/id")?,
-            reply_to: field("/reply_to/message_id"),
+            swiped_on: field("/reply_to/message_id"),
         })
     }
 
-    fn part_text(part: &Value) -> Option<&str> {
-        match part["type"].as_str() {
-            Some("text" | "link") => part["value"].as_str(),
-            Some("media") => part["url"].as_str(),
-            _ => None,
+    fn text(message: &Value) -> String {
+        let mut texts = Vec::new();
+        for part in message["parts"].as_array().into_iter().flatten() {
+            let text = match part["type"].as_str() {
+                Some("text" | "link") => part["value"].as_str(),
+                Some("media") => part["url"].as_str(),
+                _ => None,
+            };
+            if let Some(text) = text {
+                texts.push(text);
+            }
         }
+        texts.join("\n")
     }
 }

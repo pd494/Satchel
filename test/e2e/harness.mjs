@@ -53,8 +53,7 @@ export const linq = {
     }
     const thread = req.url.match(/\/messages\/([^/]+)\/thread$/);
     if (thread) {
-      const messages = linq.received.has(thread[1]) ? [linq.received.get(thread[1])] : [];
-      return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ messages, next_cursor: null }));
+      return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ messages: [linq.received.get(thread[1])] }));
     }
     const body = await readJson(req);
     if (linq.refuseNextSend && req.url.endsWith("/messages")) {
@@ -218,7 +217,7 @@ export async function webhook(user, message, { eventId = `e2e-${randomUUID()}`, 
       chat: { id: user.chat, is_group: group },
       sender_handle: { handle: user.sender },
       parts: [part],
-      reply_to: replyTo ? { message_id: replyTo, part_index: 0 } : null,
+      reply_to: replyTo ? { message_id: replyTo } : null,
     },
   });
   linq.received.set(eventId, { id: eventId, is_from_me: false, parts: [part] });
