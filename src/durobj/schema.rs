@@ -6,7 +6,7 @@ use worker::Result;
 // --- messages ------------------------------------------------------------------------------------
 
 // `messages`: every text the user sent and every reply. `sent` on a user message means it was
-// answered, by its own reply or a later one.
+// answered, by its own reply or a later one. `tools` on a reply: the model's `tool_use` blocks that made it.
 // +----+-----------+------------------+----------+----------+------+------------+
 // | id | role      | content          | event_id | reply_to | sent | created_at |
 // +----+-----------+------------------+----------+----------+------+------------+
@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS messages (
     content    TEXT NOT NULL,
     event_id   TEXT UNIQUE,
     reply_to   TEXT UNIQUE REFERENCES messages(event_id),
+    tools      TEXT,
     sent       INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL DEFAULT (unixepoch()),
     CHECK ((role = 'user') = (event_id IS NOT NULL)),
@@ -58,7 +59,7 @@ impl UnansweredMessage {
 // +----+------+-----------+------------------+------------+
 pub const CREATE_CHAT: &str = r#"
 CREATE VIEW IF NOT EXISTS chat AS
-    SELECT m.id, COALESCE(u.id, m.id) AS turn, m.role, m.content, m.created_at
+    SELECT m.id, COALESCE(u.id, m.id) AS turn, m.role, m.content, m.tools, m.created_at
     FROM messages AS m LEFT JOIN messages AS u ON u.event_id = m.reply_to;
 "#;
 
@@ -80,6 +81,7 @@ pub struct Row {
     pub turn: Turn,
     pub role: Role,
     pub content: String,
+    pub tools: Option<String>,
     pub created_at: i64,
 }
 
