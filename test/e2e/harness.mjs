@@ -37,8 +37,8 @@ export function readJson(req) {
 
 
 /** The fake Linq and its file host. `requests` holds every request except marking the chat read,
- * file downloads, and thread reads. `received` holds each webhook message by its id, for thread
- * reads. Set `refuseNextSend` to answer the next message send with a 500. */
+ * file downloads, and thread reads. `received` holds each webhook message by its id, with the
+ * first message of its thread as `root`, for thread reads. Set `refuseNextSend` to answer the next message send with a 500. */
 export const linq = {
   requests: [],
   received: new Map(),
@@ -53,7 +53,9 @@ export const linq = {
     }
     const thread = req.url.match(/\/messages\/([^/]+)\/thread$/);
     if (thread) {
-      return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ messages: [linq.received.get(thread[1])] }));
+      const root = linq.received.get(thread[1]).root;
+      const messages = [...linq.received.values()].filter((message) => message.root === root);
+      return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ messages }));
     }
     const body = await readJson(req);
     if (linq.refuseNextSend && req.url.endsWith("/messages")) {
@@ -220,7 +222,8 @@ export async function webhook(user, message, { eventId = `e2e-${randomUUID()}`, 
       reply_to: replyTo ? { message_id: replyTo } : null,
     },
   });
-  linq.received.set(eventId, { id: eventId, is_from_me: false, parts: [part] });
+  const root = replyTo ? linq.received.get(replyTo).root : eventId;
+  linq.received.set(eventId, { id: eventId, is_from_me: false, parts: [part], root });
   const id = `msg_${randomUUID()}`;
   const timestamp = String(Math.floor(Date.now() / 1000));
   signature ??= `v1,${createHmac("sha256", WEBHOOK_KEY).update(`${id}.${timestamp}.${body}`).digest("base64")}`;

@@ -232,6 +232,25 @@ const SCENARIOS = [
     notes: null,
   },
   {
+    name: "swipe-long-thread",
+    intent: "Read a long swipe-reply thread on a photo, and a swipe reply on a voice memo.",
+    chain: true,
+    cases: [
+      ["thread-photo", photo.url, "any", ""],
+      ["thread-memo", plumberMemo.url, "any", ""],
+      ["thread-living-room", "this is the print i want for the living room", "any", "", { replyTo: "thread-photo" }],
+      ["thread-price", "it's $120 from society6", "any", "", { replyTo: "thread-living-room" }],
+      ["thread-chatter", ["lol", "idk if it matches the couch tho", "the couch is kinda green", "maybe the frame should be black", "or white idk", "honestly i have been staring at this print for like three days and i still cannot decide if it is too loud for the room, my roommate thinks it is fine but she also thought the orange rug was fine so", "ugh decisions", "my sister said it's ugly", "she has no taste"], "any", "", { replyTo: "thread-price" }],
+      ["thread-bedroom", "actually it's for the bedroom not the living room", "any", "", { replyTo: "thread-photo" }],
+      ["thread-memo-number", "his number is 555-0142", "any", "", { replyTo: "thread-memo" }],
+      ["thread-recall-room", "what room is that print for?", "text-only", "bedroom"],
+      ["thread-recall-price", "how much was the print?", "text-only", "120"],
+      ["thread-recall-number", "whats the plumbers number", "text-only", "555-0142"],
+    ],
+    saved: [photo.url, plumberMemo.url],
+    notes: null,
+  },
+  {
     name: "link-question",
     intent: "Do not save a link the user only asks about, and decline the question. Satchel answers only from saved items.",
     cases: [
