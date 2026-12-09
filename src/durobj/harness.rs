@@ -106,28 +106,30 @@ impl Satchel {
             let reacted = calls
                 .iter()
                 .any(|call| matches!(call, Ok(ToolCall::React { .. })));
+            Agent::push_results(&mut context, results);
             if reacted && !failed {
                 break String::new();
             }
-            Agent::push_results(&mut context, results);
         };
 
-        // The calls of this run. Later turns see them.
-        let mut calls_made = Vec::new();
+        // The tool calls of this run and their results. Later turns see them.
+        let mut tool_messages = Vec::new();
         for model_message in &context[context_before_run..] {
-            if model_message["role"] != "assistant" {
-                continue;
-            }
+            let mut tool_blocks = Vec::new();
             for block in model_message["content"].as_array().into_iter().flatten() {
-                if block["type"] == "tool_use" {
-                    calls_made.push(block.clone());
+                if block["type"] == "tool_use" || block["type"] == "tool_result" {
+                    tool_blocks.push(block.clone());
                 }
             }
+            if !tool_blocks.is_empty() {
+                tool_messages
+                    .push(json!({ "role": model_message["role"], "content": tool_blocks }));
+            }
         }
-        let tools = if calls_made.is_empty() {
+        let tools = if tool_messages.is_empty() {
             None
         } else {
-            Some(Value::Array(calls_made).to_string())
+            Some(Value::Array(tool_messages).to_string())
         };
 
         let text = text.trim().to_string();
