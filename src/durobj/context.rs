@@ -77,7 +77,11 @@ impl Satchel {
             Role::User => "user",
             Role::Assistant => "Satchel",
         };
-        let one_line = row.content.split_whitespace().collect::<Vec<_>>().join(" ");
+        let content = match &row.thread {
+            Some(thread) => format!("{} ({thread})", row.content),
+            None => row.content.clone(),
+        };
+        let one_line = content.split_whitespace().collect::<Vec<_>>().join(" ");
         if one_line.is_empty() {
             return Ok(format!("- {time}, {who}: (tapback)"));
         }
@@ -249,8 +253,8 @@ impl Satchel {
         Ok(ToolResult::Done(found.join("\n\n")))
     }
 
-    /// The past messages that best match `query`, each with the rest of its turn. Without a
-    /// query, the newest in the time window.
+    /// The past messages that best match `query`, each with the short messages of its turn.
+    /// Without a query, the newest in the time window.
     pub(super) fn search_chat(
         &self,
         query: Option<&str>,
@@ -272,7 +276,11 @@ impl Satchel {
                 .exec(turn_query, Some(vec![hit.turn.0.into()]))?
                 .to_array()?;
             for row in whole_turn {
-                lines.push(Self::time_and_turn(row.created_at, zone, Some(&row))?);
+                if row.id == hit.id {
+                    lines.push(Self::time_and_turn(hit.created_at, zone, Some(&hit))?);
+                } else if row.content.len() <= LONG_MESSAGE {
+                    lines.push(Self::time_and_turn(row.created_at, zone, Some(&row))?);
+                }
             }
             if shown_turns.len() == CHAT_HITS {
                 break;

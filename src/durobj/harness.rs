@@ -251,7 +251,7 @@ impl Satchel {
                         media.image_or_video.as_ref(),
                     )
                     .await?;
-                save_result.push(format!("- {url}: {}", media.text));
+                save_result.push(format!("- {url}"));
                 self.upsert_saved(message_id, &media, user_context, Some(vector))?;
             }
         }
@@ -260,7 +260,7 @@ impl Satchel {
             return Ok(ToolResult::Error("nothing to save".to_string()));
         }
         Ok(ToolResult::Done(format!(
-            "ok. Search text:\n{}",
+            "Saved:\n{}",
             save_result.join("\n")
         )))
     }
