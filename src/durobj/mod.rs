@@ -367,6 +367,10 @@ const CHAT_MATCHES: i64 = 60;
 
 const CHAT_HITS: usize = 20;
 
+const SNIPPET_WORDS: i64 = 64;
+
+const LONG_MESSAGE: usize = 500;
+
 /// The characters of a saved item's search text that a search result shows. The embedding reads
 /// the same 4,000.
 const SAVED_TEXT_SEARCHED: usize = 4_000;
