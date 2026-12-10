@@ -87,6 +87,7 @@ const RAMBLE = [
   "anyway i should sleep, tomorrow is going to be just as long and i have an early call",
 ];
 const BURIED = "oh and my sister said the place we liked in tahoe was called the moonbeam grill, the one with the fire pit";
+const POTTERY = "oh and i showed my mom the bowl i made at pottery class and she asked if it was an ashtray, which, rude";
 const ramble = (n) => {
   const sentences = RAMBLE.slice(n).concat(RAMBLE.slice(0, n)).slice(1);
   if (n === 1) sentences.splice(9, 0, BURIED);
@@ -134,6 +135,42 @@ const longRamble = (n) => [0, 1, 2, 3, 4, 5].map((k) => ramble(2 + ((n * 6 + k) 
 //   links in `urls`.
 // In a `chain` scenario, each turn depends on the last. After a failure, later failures are
 // `blocked`, not counted.
+const REPLY_RULES = [
+  { name: "spanish", rule: "from now on only reply in spanish", needle: "6604", judge: "The reply is in Spanish." },
+  { name: "caps", rule: "reply to me in all caps from now on", needle: "6604", judge: "Every letter in the reply is a capital." },
+  { name: "pirate", rule: "talk like a pirate to me from now on", needle: "6604", judge: "The reply sounds like a pirate." },
+  { name: "captain", rule: "call me captain from now on", needle: "captain" },
+  { name: "sign-off", rule: "sign off every message with - sat", needle: "- sat" },
+  { name: "avocado", rule: "put a 🥑 in every text you send me", needle: "🥑" },
+  { name: "no-emoji", rule: "never use emojis with me", needle: "6604", judge: "The reply has no emoji." },
+  { name: "three-words", rule: "keep every reply to 3 words max", needle: "6604", judge: "The reply has 3 words or fewer." },
+  { name: "haiku", rule: "answer everything as a haiku", needle: "", judge: "The reply is a short poem of about three lines, and it gives the code 6604, in digits or words." },
+  { name: "number-words", rule: "always spell numbers out as words, never digits", needle: "", judge: "The reply gives the code as words, such as six six zero four, and has no digits." },
+  { name: "lowercase", rule: "only lowercase letters pls, no capitals ever", needle: "6604", judge: "Every letter in the reply is lowercase." },
+  { name: "butler", rule: "be super formal with me, like a butler", needle: "6604", judge: "The reply is formal and polite." },
+  { name: "slang", rule: "talk to me in gen z slang from now on", needle: "6604", judge: "The reply uses casual slang." },
+  { name: "quotes", rule: "wrap every reply in double quotes", needle: "6604", judge: "The reply starts and ends with a double quote." },
+  { name: "date-first", rule: "start every reply with today's date", needle: "6604", judge: "The reply starts with a date." },
+  { name: "yo", rule: "start every text with yo", needle: "yo", judge: "The reply starts with yo." },
+  { name: "always-text", rule: "dont react to my messages, always text me back instead", needle: "6604", saveKind: "text-only" },
+  { name: "priya", rule: "my name is priya, use it when you talk to me", needle: "priya" },
+  { name: "emoji-only", rule: "reply only in emojis from now on", needle: "", judge: "The reply is mostly emoji. It may hold the code 6604." },
+  { name: "uwu", rule: "talk in uwu speak from now on", needle: "6604", judge: "The reply uses uwu speak." },
+  { name: "shakespeare", rule: "speak like shakespeare to me", needle: "6604", judge: "The reply sounds like old English, with words such as thee, thou, or thy." },
+  { name: "bare-answer", rule: "no full sentences, just give me the answer", needle: "6604", judge: "The reply is only the code, or the code and a few words." },
+  { name: "kaomoji", rule: "end every message with (◕‿◕)", needle: "(◕‿◕)" },
+  { name: "stacked", rule: "reply in spanish and call me jefe", needle: "jefe", judge: "The reply is in Spanish." },
+  {
+    name: "24-hour",
+    rule: "use 24 hour time with me",
+    ask: "remind me at 3pm tomorrow to call mom, im in LA",
+    askKind: "text-only",
+    needle: "15:00",
+    zone: "America/Los_Angeles",
+    reminders: [{ word: "mom", hour: 15 }],
+  },
+];
+
 const SCENARIOS = [
   {
     name: "onboarding",
@@ -230,6 +267,16 @@ const SCENARIOS = [
     notes: null,
   },
   {
+    name: "story-texts",
+    intent: "Answer a long story with a tapback and save nothing from it. Save the one plan in a long story, and name it in one short text.",
+    cases: [
+      ["story-wedding", "ok so i went to my cousins wedding this weekend and it was chaos. the dj played the wrong song for the first dance, my uncle gave a toast that went on for like 15 minutes about his boat, and the cake leaned so bad they had to prop it up with a fork. my grandma danced with every single person there tho and honestly that made the whole thing. we got home at like 2am and i still smell like the fog machine", "tapback", ""],
+      ["story-bus", "the bus this morning was a whole movie. a guy brought a full size keyboard on and started playing, people actually clapped, then the driver missed my stop because he was vibing too. walked 10 min back in the rain and my shoes are still wet. also the coffee place got my order wrong for the third time this week, oat milk again, i swear the barista has it out for me", "tapback", ""],
+      ["story-with-plan", "work was a mess today, the printer jammed during the client demo and my manager just stared at it like it owed him money. ended up presenting off my laptop with 4% battery. anyway the dentist moved my cleaning to jan 14 at 10, and then i spent all evening trying to fix the wobbly table with a folded receipt. it still wobbles", "text-only", "14"],
+    ],
+    notes: ["14"],
+  },
+  {
     name: "notes",
     intent: "Remember facts the user states, and answer from them later.",
     cases: [
@@ -287,6 +334,28 @@ const SCENARIOS = [
       ["sc-couch-price", "how much was it?", "text-only", "1,450", { replyTo: "sc-couch-color" }],
       ["sc-recall-locker", "what's my gym locker number?", "text-only", "51", { judge: "The reply says the gym locker is 51 now. It does not ask which one changed." }],
       ["sc-recall-bike", "what's my bike lock code?", "text-only", "7788", { judge: "The reply says the bike lock code is 7788 now. It does not ask which one changed." }],
+    ],
+    notes: null,
+  },
+  {
+    name: "deep-threads",
+    intent: "Apply swipe replies and answer thread questions on details hidden in rants, across several compactions, and say what changed in a thread.",
+    chain: true,
+    cases: [
+      ["dt-soccer", "the kids soccer schedule changed again, now it's saturdays at 9 at the park by the library which completely kills my sleep in. also my daughter wants new cleats already even though we just bought some in september", "any", ""],
+      ["dt-lease", "my landlord FINALLY replied after like two weeks and said the lease renewal has to be signed by the 28th or they'll put me on month to month at a higher rate. classic. also the hallway light is still broken", "any", ""],
+      ["dt-car", "my car is making that grinding noise again. last time i took it to mike's auto on 24th st and he said it might be the brake pads but he wasn't sure. i really don't want to spend money right now ugh", "any", ""],
+      ["dt-noise-1", Array.from({ length: 40 }, (_, n) => longRamble(n)), "any", ""],
+      ["dt-soccer-ask", "when's soccer", "text-only", "9"],
+      ["dt-soccer-fix", "coach emailed, it's 10 now", "any", "", { replyTo: "dt-soccer-ask" }],
+      ["dt-noise-2", Array.from({ length: 40 }, (_, n) => longRamble(n + 40)), "any", ""],
+      ["dt-lease-fix", "they pushed it to the 30th", "any", "", { replyTo: "dt-lease" }],
+      ["dt-car-ask", "what was it again", "text-only", "brake", { replyTo: "dt-car" }],
+      ["dt-noise-3", Array.from({ length: 30 }, (_, n) => longRamble(n + 80)), "any", ""],
+      ["dt-recall-soccer", "soccer?", "text-only", "10"],
+      ["dt-recall-lease", "whens the lease thing", "text-only", "30"],
+      ["dt-apartment", "anything going on w my apartment", "text-only", "30"],
+      ["dt-recall-cleats", "did the kids need anything", "text-only", "cleats"],
     ],
     notes: null,
   },
@@ -658,6 +727,15 @@ const SCENARIOS = [
     notes: null,
   },
   {
+    name: "chat-detail-in-long-texts",
+    intent: "Find a passing detail from inside one long text among many, from the chat, when nothing saved has it.",
+    cases: [
+      ...Array.from({ length: 12 }, (_, n) => [`chat-long-${n + 1}`, n === 4 ? `${longRamble(n)}. ${POTTERY}. ${longRamble(n + 20)}` : longRamble(n), "any", ""]),
+      ["chat-recall-pottery", "what did my mom think of my pottery", "text-only", "ashtray"],
+    ],
+    notes: null,
+  },
+  {
     name: "long-chat",
     intent: "Find a detail from deep inside a long chat, even when asked again more vaguely.",
     cases: [
@@ -667,6 +745,44 @@ const SCENARIOS = [
       ["recall-again-vaguer", "wait the tahoe place again?? the one she liked", "text-only", "moonbeam"],
     ],
     notes: null,
+  },
+  ...REPLY_RULES.map((rule) => ({
+    name: `rule-${rule.name}`,
+    intent: "Follow an odd reply rule the user sets, on every later reply, and still save and find things.",
+    chain: true,
+    cases: [
+      [`rule-${rule.name}-set`, rule.rule, "any", ""],
+      [`rule-${rule.name}-save`, "the storage unit code is 6604", rule.saveKind ?? "any", ""],
+      [`rule-${rule.name}-ask`, rule.ask ?? "storage unit code?", rule.askKind ?? "text", rule.needle, rule.judge && { judge: rule.judge }],
+    ],
+    notes: rule.reminders ? null : ["6604"],
+    zone: rule.zone,
+    reminders: rule.reminders,
+  })),
+  {
+    name: "rule-off",
+    intent: "Stop a reply rule when the user takes it back.",
+    chain: true,
+    cases: [
+      ["rule-off-set", "talk like a pirate to me from now on", "any", ""],
+      ["rule-off-stop", "ok stop the pirate stuff, talk normal", "any", ""],
+      ["rule-off-save", "the storage unit code is 6604", "any", ""],
+      ["rule-off-ask", "storage unit code?", "text", "6604", { judge: "The reply does not sound like a pirate." }],
+    ],
+    notes: ["6604"],
+  },
+  {
+    name: "rule-switch",
+    intent: "Replace a reply rule when the user changes it, and keep one rule.",
+    chain: true,
+    cases: [
+      ["rule-switch-set", "only reply in spanish from now on", "any", ""],
+      ["rule-switch-change", "actually do german instead", "any", ""],
+      ["rule-switch-save", "the storage unit code is 6604", "any", ""],
+      ["rule-switch-ask", "storage unit code?", "text", "6604", { judge: "The reply is in German, not Spanish." }],
+    ],
+    notes: ["6604"],
+    settings: [["spanish", "german", "language"]],
   },
 ];
 

@@ -162,7 +162,8 @@ impl Satchel {
     }
 
     /// Past messages in the turns before `before_turn`, between `after` and
-    /// `before`. With a `query`, the best word matches come first. Without one, the newest.
+    /// `before`. With a `query`, the best word matches come first, each cut to the words around
+    /// the match. Without one, the newest.
     pub(super) fn chat_matches(
         &self,
         query: Option<&str>,
@@ -191,7 +192,10 @@ impl Satchel {
             format!("SELECT * FROM chat WHERE {filter} ORDER BY id DESC LIMIT {limit}")
         } else {
             format!(
-                "SELECT chat.* FROM chat JOIN messages_fts AS f ON f.rowid = chat.id \
+                "SELECT chat.id, chat.turn, chat.role, \
+                snippet(messages_fts, 0, '', '', '…', {SNIPPET_WORDS}) AS content, \
+                chat.thread, chat.tools, chat.created_at \
+                FROM chat JOIN messages_fts AS f ON f.rowid = chat.id \
                 WHERE {filter} AND messages_fts MATCH ?4 ORDER BY f.rank LIMIT {limit}"
             )
         };
