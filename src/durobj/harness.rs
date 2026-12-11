@@ -31,6 +31,7 @@ impl Satchel {
         }
 
         let mut page_link_asked = false;
+        let mut delete_called = false;
         let mut step = 0;
         let text = loop {
             let (text, calls) = self
@@ -45,6 +46,9 @@ impl Satchel {
             for call in &calls {
                 if matches!(call, Ok(ToolCall::PageLink {})) {
                     page_link_asked = true;
+                }
+                if matches!(call, Ok(ToolCall::Delete { .. })) {
+                    delete_called = true;
                 }
             }
             if calls.is_empty() || step == MAX_STEPS {
@@ -112,11 +116,22 @@ impl Satchel {
             }
         };
 
-        // The tool calls of this run and their results. Later turns see them.
+        // The tool calls of this run and their results. Later turns see them. A run that deleted
+        // a saved item leaves out its searches. Their results name that item.
+        let mut dropped_search_ids = HashSet::new();
         let mut tool_messages = Vec::new();
         for model_message in &context[context_before_run..] {
             let mut tool_blocks = Vec::new();
             for block in model_message["content"].as_array().into_iter().flatten() {
+                if delete_called && block["type"] == "tool_use" && block["name"] == "search" {
+                    dropped_search_ids.insert(block["id"].clone());
+                    continue;
+                }
+                if block["type"] == "tool_result"
+                    && dropped_search_ids.contains(&block["tool_use_id"])
+                {
+                    continue;
+                }
                 if block["type"] == "tool_use" || block["type"] == "tool_result" {
                     tool_blocks.push(block.clone());
                 }
@@ -159,7 +174,6 @@ impl Satchel {
             }
             ToolCall::Remind(remind) => self.remind(remind, message.id),
             ToolCall::Search(search) => self.search(search, message.turn()).await,
-            ToolCall::Cancel { id } => self.cancel(*id),
             ToolCall::Delete { id } => self.delete(*id),
             ToolCall::Settings { key, value } => self.apply_setting(key, value),
             ToolCall::PageLink {} => Ok(ToolResult::Done(PAGE_LINK_ADDED.to_string())),
@@ -317,17 +331,6 @@ impl Satchel {
         Ok(ToolResult::Done(reply))
     }
 
-    pub(super) fn cancel(&self, id: i64) -> Result<ToolResult> {
-        let Some(reminder) = self.reminder(id)? else {
-            return Ok(ToolResult::Error(NOT_PENDING.to_string()));
-        };
-        self.set_reminder(id, None)?;
-        Ok(ToolResult::Done(format!(
-            "ok, canceled the \"{}\" reminder. Tell the user.",
-            reminder.content
-        )))
-    }
-
     pub(super) fn delete(&self, id: i64) -> Result<ToolResult> {
         let delete_query = "DELETE FROM saved WHERE id = ? RETURNING *";
         let mut deleted: Vec<Saved> = self
@@ -339,11 +342,16 @@ impl Satchel {
                 "no saved item has that id. Search again.".to_string(),
             ));
         };
+        let delete_chat_query = "DELETE FROM messages WHERE (role = 'assistant' OR sent = 1) \
+            AND (id = ?1 OR instr(lower(content), lower(?2)) > 0 OR instr(lower(tools), lower(?2)) > 0)";
+        self.sql.exec(
+            delete_chat_query,
+            Some(vec![row.message_id.into(), row.content.as_str().into()]),
+        )?;
         self.send_to_connections(PageUpdate::Removed(id));
-        Ok(ToolResult::Done(format!(
-            "ok, deleted {}. Tell the user.",
-            row.content
-        )))
+        Ok(ToolResult::Done(
+            "ok, deleted. The item and every chat message that named it are gone for good. Tell the user what you deleted.".to_string(),
+        ))
     }
 
     pub(super) fn apply_setting(&self, key: &str, value: &str) -> Result<ToolResult> {

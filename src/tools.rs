@@ -45,9 +45,6 @@ pub enum ToolCall {
     },
     Remind(Remind),
     Search(Search),
-    Cancel {
-        id: i64,
-    },
     Delete {
         id: i64,
     },
@@ -195,7 +192,7 @@ impl ToolCall {
                 "name": "remind",
                 "description": "Set a reminder, or move a pending one.",
                 "input_schema": { "type": "object", "required": ["note"], "properties": {
-                    "id": { "type": "integer", "description": "To move a pending reminder: its id from the \"Pending reminders\" list. Send its `repeat` and `until` again, unless the user changes them. Its note stays the same. To change the note, cancel the reminder and set a new one. Omit it to set a new reminder." },
+                    "id": { "type": "integer", "description": "To move a pending reminder: its id from the \"Pending reminders\" list. Send its `repeat` and `until` again, unless the user changes them. Its note stays the same. To change the note, delete the reminder and set a new one. Omit it to set a new reminder." },
                     "note": { "type": "string", "description": "What to remind the user about, in their words." },
                     "at": { "type": "string", "description": "For a clock time or date (\"at 3\", \"friday 9 am\"): the local date and time to fire, no offset, such as 2026-11-24T09:00:00. Send exactly one of `at` or `after`." },
                     "after": { "type": "string", "description": "For an amount of time from now (\"in 1 minute\", \"in 3 months\"): an ISO 8601 duration. PT30S = 30 seconds, PT1M = 1 minute, PT2H = 2 hours, P3D = 3 days, P3M = 3 months. Send exactly one of `at` or `after`." },
@@ -205,17 +202,10 @@ impl ToolCall {
                 }},
             },
             {
-                "name": "cancel",
-                "description": "Cancel a pending reminder.",
-                "input_schema": { "type": "object", "required": ["id"], "properties": {
-                    "id": { "type": "integer", "description": "Its id from the \"Pending reminders\" list." },
-                }},
-            },
-            {
                 "name": "delete",
-                "description": "Delete a saved link, file, or note for good. Delete only when one saved item clearly matches what the user asks. When several could, ask which one.",
+                "description": "Delete a saved link, file, note, or reminder for good, and every chat message that names it. Delete only when one saved item clearly matches what the user asks. When several could, ask which one.",
                 "input_schema": { "type": "object", "required": ["id"], "properties": {
-                    "id": { "type": "integer", "description": "Its id from a `search` result in this chat. Search first when no result in this chat shows it." },
+                    "id": { "type": "integer", "description": "Its id from the \"Pending reminders\" list or a `search` result in this chat. Search first when neither shows it." },
                 }},
             },
             {

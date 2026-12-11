@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS messages (
     role       TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
     content    TEXT NOT NULL,
     event_id   TEXT UNIQUE,
-    reply_to   TEXT UNIQUE REFERENCES messages(event_id),
+    reply_to   TEXT UNIQUE REFERENCES messages(event_id) ON DELETE CASCADE,
     thread     TEXT,
     tools      TEXT,
     sent       INTEGER NOT NULL DEFAULT 0,
@@ -105,6 +105,10 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
 CREATE TRIGGER IF NOT EXISTS messages_fts_insert AFTER INSERT ON messages BEGIN
     INSERT INTO messages_fts (rowid, content) VALUES (new.id, new.content);
 END;
+
+CREATE TRIGGER IF NOT EXISTS messages_fts_delete AFTER DELETE ON messages BEGIN
+    INSERT INTO messages_fts (messages_fts, rowid, content) VALUES ('delete', old.id, old.content);
+END;
 "#;
 
 // --- saved ---------------------------------------------------------------------------------------
@@ -120,7 +124,7 @@ END;
 pub const CREATE_SAVED: &str = r#"
 CREATE TABLE IF NOT EXISTS saved (
     id          INTEGER PRIMARY KEY,
-    message_id  INTEGER NOT NULL REFERENCES messages(id),
+    message_id  INTEGER REFERENCES messages(id) ON DELETE SET NULL,
     media       TEXT NOT NULL CHECK (media IN ('link', 'note', 'image', 'video', 'voice', 'contact', 'location', 'file')),
     content     TEXT NOT NULL,
     title       TEXT,
@@ -142,6 +146,8 @@ CREATE INDEX IF NOT EXISTS saved_due ON saved (due_at) WHERE due_at IS NOT NULL;
 #[derive(Deserialize, Serialize)]
 pub struct Saved {
     pub id: i64,
+    #[serde(skip_serializing)]
+    pub message_id: Option<i64>,
     pub media: String,
     /// The URL of a link or file, or the text of a note.
     pub content: String,
