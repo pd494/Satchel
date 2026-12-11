@@ -124,7 +124,7 @@ END;
 pub const CREATE_SAVED: &str = r#"
 CREATE TABLE IF NOT EXISTS saved (
     id          INTEGER PRIMARY KEY,
-    message_id  INTEGER REFERENCES messages(id) ON DELETE SET NULL,
+    message_id  INTEGER NOT NULL,
     media       TEXT NOT NULL CHECK (media IN ('link', 'note', 'image', 'video', 'voice', 'contact', 'location', 'file')),
     content     TEXT NOT NULL,
     title       TEXT,

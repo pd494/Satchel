@@ -112,6 +112,8 @@ const longRamble = (n) => [0, 1, 2, 3, 4, 5].map((k) => ramble(2 + ((n * 6 + k) 
 // `judge`: a rule the reply must meet, for what words alone cannot check. The model grades the reply
 // against it and may answer "unknown", which passes.
 // `replyTo`: the message is a swipe reply to the message of this earlier case.
+// `deleteOnPage`: a saved URL to delete on the page after the turn, signed in with the link of an
+// earlier `page` case. A browser with no cookie must not delete it.
 // `duplicate`: Linq delivers the message again, with the same event id, after Satchel replied.
 // Satchel must not reply again.
 //
@@ -565,6 +567,30 @@ const SCENARIOS = [
     notes: null,
   },
   {
+    name: "delete-swipe",
+    intent: "Delete the saved link that a swipe reply replies to.",
+    chain: true,
+    cases: [
+      ["save-sunset", "apartment option https://example.com/sunset-lofts", "tapback", ""],
+      ["save-oak", "another apartment https://example.com/oak-street-flats", "tapback", ""],
+      ["swipe-delete", "delete this", "text-only", "", { replyTo: "save-sunset", judge: "The reply says the sunset lofts link is deleted." }],
+    ],
+    saved: ["https://example.com/oak-street-flats"],
+    notes: null,
+  },
+  {
+    name: "delete-on-page",
+    intent: "Delete a saved link on the page. Only the signed-in owner can, and Satchel no longer finds it or the text that sent it.",
+    chain: true,
+    cases: [
+      ["ask-for-page", "can you send me my page", "page", "{name}"],
+      ["save-oak", "apartment option https://example.com/oak-street-flats", "tapback", "", { deleteOnPage: "https://example.com/oak-street-flats" }],
+      ["ask-after-page-delete", "what apartment links have i sent you", "text", "", { absent: "oak", judge: "The reply says no apartment link is saved or sent." }],
+    ],
+    saved: [],
+    notes: null,
+  },
+  {
     name: "bursts",
     intent: "Handle texts sent together: links and the words about them, a question split over texts, a link with an unrelated question, and a link the user takes back.",
     cases: [
@@ -854,6 +880,20 @@ function check(kind, needle, summary) {
   if (kind === "link" && !summary.links.includes(needle)) return `did not send ${needle}`;
   if (kind === "page" && summary.reactions.length > 0) return "reacted";
   if (kind === "page" && sentFile) return "sent a file";
+  return null;
+}
+
+/** Deletes `url` on the page of `name`. A browser with no cookie cannot. The signed-in one can. */
+async function checkDeleteOnPage(name, url, greeting) {
+  const db = databaseWith(greeting);
+  if (!db) return "no database for this chat";
+  const row = db.prepare("SELECT id FROM saved WHERE content = ?").get(url);
+  db.close();
+  if (!row) return `did not save ${url}`;
+  const stranger = await page(name, "/api/delete", { method: "POST", body: { id: row.id } });
+  if (stranger.status !== 401) return `a browser with no cookie deleted ${url}: ${stranger.status}`;
+  const owner = await page(name, "/api/delete", { method: "POST", body: { id: row.id }, cookie: sessionCookies.get(name) });
+  if (owner.status !== 200 || JSON.parse(owner.text).deletion !== "deleted") return `the page did not delete ${url}: ${owner.status} ${owner.text}`;
   return null;
 }
 
@@ -1236,6 +1276,7 @@ async function runScenario(scenario) {
     let reason = check(kind, fill(needle, user), summary) ?? duplicateReason ?? checkAfter(after, greeting, summary);
     if (!reason && kind === "page") reason = await checkPage(fill(needle, user), summary);
     if (!reason && after?.visibility) reason = await checkVisibility(user.name, after.visibility);
+    if (!reason && after?.deleteOnPage) reason = await checkDeleteOnPage(user.name, after.deleteOnPage, greeting);
     if (!reason && socket) reason = await checkLive(socket, after.live, user.name, after.saved, after.title);
     socket?.close();
     if (!reason && after?.judge) reason = await judge(after.judge, message, describe(summary));

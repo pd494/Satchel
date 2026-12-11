@@ -61,6 +61,7 @@ impl DurableObject for Satchel {
             (Method::Get, "/api/items") => self.items(&req),
             (Method::Post, "/api/sign-in") => self.sign_in(req).await,
             (Method::Post, "/api/visibility") => self.set_visibility(req).await,
+            (Method::Post, "/api/delete") => self.delete_from_page(req).await,
             _ => Response::error("not found", 404),
         }
     }
@@ -189,6 +190,21 @@ impl Satchel {
         let change = SettingChange::parse("page", value).map_err(Error::RustError)?;
         self.change_setting(&change, Timestamp::now().as_second())?;
         Self::json(json!({ "public": visibility.public }))
+    }
+
+    async fn delete_from_page(&self, mut req: Request) -> Result<Response> {
+        if !self.signed_in(&req)? {
+            return Ok(Self::json(json!({ "error": "Sign in first." }))?.with_status(401));
+        }
+        let Ok(request) = req.json::<DeleteRequest>().await else {
+            return Response::error("bad request", 400);
+        };
+        let deletion = match self.delete(request.id).await? {
+            Deletion::Deleted => "deleted",
+            Deletion::ReminderOff => "reminder-off",
+            Deletion::Missing => "missing",
+        };
+        Self::json(json!({ "deletion": deletion }))
     }
 
     fn items(&self, req: &Request) -> Result<Response> {
@@ -320,6 +336,23 @@ struct Visibility {
     public: bool,
 }
 
+#[derive(Deserialize)]
+struct DeleteRequest {
+    id: i64,
+}
+
+pub(super) enum Deletion {
+    Deleted,
+    ReminderOff,
+    Missing,
+}
+
+/// The model's JSON from the delete prompt.
+#[derive(Deserialize)]
+struct SummaryRewrite {
+    summary: String,
+}
+
 /// The model's JSON from the compact prompt.
 #[derive(Deserialize)]
 struct Compaction {
@@ -349,6 +382,8 @@ const PAGE_DESCRIPTION_CHARS: usize = 500;
 const SYSTEM_PROMPT: &str = include_str!("../prompts/system_prompt.md");
 
 const COMPACT_PROMPT: &str = include_str!("../prompts/compact.md");
+
+const DELETE_PROMPT: &str = include_str!("../prompts/delete.md");
 
 const COMPACT_AT_TOKENS: usize = 80_000;
 

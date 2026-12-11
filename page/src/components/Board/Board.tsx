@@ -25,6 +25,7 @@ export function Board({ isPublic, signedIn }: { isPublic: boolean; signedIn: boo
   const [detail, setDetail] = useState<{ item: Saved; open: boolean } | null>(null)
   const query = useDeferredValue(search.trim().toLowerCase())
   const matching = useMemo(() => items.filter((item) => filters.admits(item, query)), [items, filters, query])
+  const detailItem = detail && (items.find((item) => item.id === detail.item.id) ?? detail.item)
   const detailOpen = detail !== null && detail.open && items.some((item) => item.id === detail.item.id)
 
   return (
@@ -52,9 +53,9 @@ export function Board({ isPublic, signedIn }: { isPublic: boolean; signedIn: boo
         desktop={desktop}
         open={detailOpen}
         onOpenChange={(open) => setDetail((current) => current && { ...current, open })}
-        title={detail?.item.kindName ?? ""}
+        title={detailItem?.kindName ?? ""}
       >
-        {detail ? <Detail item={detail.item} /> : null}
+        {detailItem ? <Detail key={detailItem.id} item={detailItem} canDelete={signedIn} /> : null}
       </Sheet>
     </main>
   )

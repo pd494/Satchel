@@ -6,9 +6,12 @@ export type Access =
 
 type VisibilityChange = { status: "changed"; isPublic: boolean } | { status: "signed-out" }
 
+export type Deletion = "deleted" | "reminder-off" | "missing" | "signed-out"
+
 export class Api {
   private static readonly PAGE = v.object({ public: v.boolean(), signed_in: v.boolean() })
   private static readonly VISIBILITY = v.object({ public: v.boolean() })
+  private static readonly DELETION = v.object({ deletion: v.picklist(["deleted", "reminder-off", "missing"]) })
 
   static async page(): Promise<Access> {
     const response = await fetch("/api/page", { cache: "no-store" })
@@ -30,6 +33,12 @@ export class Api {
     if (response.status === 401) return { status: "signed-out" }
     const visibility = v.parse(Api.VISIBILITY, await Api.json(response))
     return { status: "changed", isPublic: visibility.public }
+  }
+
+  static async delete(id: number): Promise<Deletion> {
+    const response = await Api.post("/api/delete", { id })
+    if (response.status === 401) return "signed-out"
+    return v.parse(Api.DELETION, await Api.json(response)).deletion
   }
 
   static items() {

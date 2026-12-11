@@ -174,7 +174,17 @@ impl Satchel {
             }
             ToolCall::Remind(remind) => self.remind(remind, message.id),
             ToolCall::Search(search) => self.search(search, message.turn()).await,
-            ToolCall::Delete { id } => self.delete(*id),
+            ToolCall::Delete { id } => Ok(match self.delete(*id).await? {
+                Deletion::Deleted => ToolResult::Done(
+                    "ok, deleted. The item and every chat message that named it are gone for good. Tell the user what you deleted.".to_string(),
+                ),
+                Deletion::ReminderOff => ToolResult::Done(
+                    "ok, the reminder is off. Its text is also a saved note, and the note stays. Call delete again only if the user wants the note gone too.".to_string(),
+                ),
+                Deletion::Missing => {
+                    ToolResult::Error("no saved item has that id. Search again.".to_string())
+                }
+            }),
             ToolCall::Settings { key, value } => self.apply_setting(key, value),
             ToolCall::PageLink {} => Ok(ToolResult::Done(PAGE_LINK_ADDED.to_string())),
         }
@@ -331,27 +341,77 @@ impl Satchel {
         Ok(ToolResult::Done(reply))
     }
 
-    pub(super) fn delete(&self, id: i64) -> Result<ToolResult> {
-        let delete_query = "DELETE FROM saved WHERE id = ? RETURNING *";
-        let mut deleted: Vec<Saved> = self
+    /// Deletes saved item `id`, every chat message that names it, and its mentions in the
+    /// summary. A pending reminder on a saved note only turns off.
+    pub(super) async fn delete(&self, id: i64) -> Result<Deletion> {
+        let select_query = "SELECT id, message_id, media, content, title, context, description, \
+            created_at, due_at, image_ratio, vector FROM saved WHERE id = ?";
+        let mut rows: Vec<Saved> = self
             .sql
-            .exec(delete_query, Some(vec![id.into()]))?
+            .exec(select_query, Some(vec![id.into()]))?
             .to_array()?;
-        let Some(row) = deleted.pop() else {
-            return Ok(ToolResult::Error(
-                "no saved item has that id. Search again.".to_string(),
-            ));
+        let Some(row) = rows.pop() else {
+            return Ok(Deletion::Missing);
         };
+        if row.due_at.is_some() && row.vector.is_some() {
+            self.set_reminder(id, None)?;
+            return Ok(Deletion::ReminderOff);
+        }
+
+        // One model call writes the summary again without the item. A failed call deletes nothing.
+        if let Some(summary) = self.summary()? {
+            let item = json!({ "content": row.content, "title": row.title, "description": row.description });
+            let mut context = vec![
+                json!({ "role": "system", "content": DELETE_PROMPT }),
+                json!({ "role": "user", "content": format!("Deleted item:\n{item}\n\nSummary:\n{}", summary.text) }),
+            ];
+            let response_schema = json!({
+                "type": "object",
+                "required": ["summary"],
+                "additionalProperties": false,
+                "properties": { "summary": { "type": "string" } },
+            });
+            let (text, _) = self
+                .agent
+                .run_model(
+                    &mut context,
+                    json!({ "step": "delete" }),
+                    Some(&response_schema),
+                )
+                .await?;
+            let rewrite: SummaryRewrite = serde_json::from_str(&text)?;
+            let new_summary: String = rewrite
+                .summary
+                .trim()
+                .chars()
+                .take(SUMMARY_MAX_CHARS)
+                .collect();
+            self.sql.exec(
+                "UPDATE summary SET text = ? WHERE through = ?",
+                Some(vec![new_summary.into(), summary.through.0.into()]),
+            )?;
+        }
+
+        self.sql
+            .exec("DELETE FROM saved WHERE id = ?", Some(vec![id.into()]))?;
+        self.send_to_connections(PageUpdate::Removed(id));
+
+        // Answered texts and replies that name the item. The tool replay holds it as JSON text.
+        let content_in_json = serde_json::to_string(&row.content)?;
+        let content_in_json = &content_in_json[1..content_in_json.len() - 1];
         let delete_chat_query = "DELETE FROM messages WHERE (role = 'assistant' OR sent = 1) \
-            AND (id = ?1 OR instr(lower(content), lower(?2)) > 0 OR instr(lower(tools), lower(?2)) > 0)";
+            AND (id = ?1 OR instr(lower(content), lower(?2)) > 0 \
+            OR instr(lower(tools), lower(?3)) > 0)";
         self.sql.exec(
             delete_chat_query,
-            Some(vec![row.message_id.into(), row.content.as_str().into()]),
+            Some(vec![
+                row.message_id.into(),
+                row.content.as_str().into(),
+                content_in_json.into(),
+            ]),
         )?;
-        self.send_to_connections(PageUpdate::Removed(id));
-        Ok(ToolResult::Done(
-            "ok, deleted. The item and every chat message that named it are gone for good. Tell the user what you deleted.".to_string(),
-        ))
+
+        Ok(Deletion::Deleted)
     }
 
     pub(super) fn apply_setting(&self, key: &str, value: &str) -> Result<ToolResult> {
