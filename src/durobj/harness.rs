@@ -160,6 +160,7 @@ impl Satchel {
             ToolCall::Remind(remind) => self.remind(remind, message.id),
             ToolCall::Search(search) => self.search(search, message.turn()).await,
             ToolCall::Cancel { id } => self.cancel(*id),
+            ToolCall::Delete { id } => self.delete(*id),
             ToolCall::Settings { key, value } => self.apply_setting(key, value),
             ToolCall::PageLink {} => Ok(ToolResult::Done(PAGE_LINK_ADDED.to_string())),
         }
@@ -324,6 +325,24 @@ impl Satchel {
         Ok(ToolResult::Done(format!(
             "ok, canceled the \"{}\" reminder. Tell the user.",
             reminder.content
+        )))
+    }
+
+    pub(super) fn delete(&self, id: i64) -> Result<ToolResult> {
+        let delete_query = "DELETE FROM saved WHERE id = ? RETURNING *";
+        let mut deleted: Vec<Saved> = self
+            .sql
+            .exec(delete_query, Some(vec![id.into()]))?
+            .to_array()?;
+        let Some(row) = deleted.pop() else {
+            return Ok(ToolResult::Error(
+                "no saved item has that id. Search again.".to_string(),
+            ));
+        };
+        self.send_to_connections(PageUpdate::Removed(id));
+        Ok(ToolResult::Done(format!(
+            "ok, deleted {}. Tell the user.",
+            row.content
         )))
     }
 

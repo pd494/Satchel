@@ -330,11 +330,11 @@ impl Satchel {
             let snippet: String = one_line.chars().take(SAVED_TEXT_SEARCHED).collect();
             let saved = Self::time_and_turn(row.created_at, zone, None)?;
             if row.media == "note" {
-                lines.push(format!("- note, saved {saved}: {snippet}"));
+                lines.push(format!("- id {}: note, saved {saved}: {snippet}", row.id));
             } else {
                 lines.push(format!(
-                    "- {} ({}, saved {saved}): {snippet}",
-                    row.content, row.media
+                    "- id {}: {} ({}, saved {saved}): {snippet}",
+                    row.id, row.content, row.media
                 ));
             }
         }

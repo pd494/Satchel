@@ -550,6 +550,20 @@ const SCENARIOS = [
     reminders: [],
   },
   {
+    name: "delete",
+    intent: "Delete a saved link when the user asks, and ask which one first when two could match.",
+    chain: true,
+    cases: [
+      ["save-sunset", "apartment option https://example.com/sunset-lofts", "tapback", ""],
+      ["save-oak", "another apartment https://example.com/oak-street-flats", "tapback", ""],
+      ["delete-which", "delete the apartment link", "text-only", "", { judge: "The reply asks which of the two apartment links to delete. It does not say that one was deleted." }],
+      ["delete-oak", "the oak street one", "text-only", "", { judge: "The reply says the oak street link is deleted." }],
+      ["after-delete", "what apartment links do i have saved", "text", "", { absent: "oak", judge: "The reply gives the sunset lofts link as the only saved apartment link." }],
+    ],
+    saved: ["https://example.com/sunset-lofts"],
+    notes: null,
+  },
+  {
     name: "bursts",
     intent: "Handle texts sent together: links and the words about them, a question split over texts, a link with an unrelated question, and a link the user takes back.",
     cases: [

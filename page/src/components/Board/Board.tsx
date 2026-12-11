@@ -25,6 +25,7 @@ export function Board({ isPublic, signedIn }: { isPublic: boolean; signedIn: boo
   const [detail, setDetail] = useState<{ item: Saved; open: boolean } | null>(null)
   const query = useDeferredValue(search.trim().toLowerCase())
   const matching = useMemo(() => items.filter((item) => filters.admits(item, query)), [items, filters, query])
+  const detailOpen = detail !== null && detail.open && items.some((item) => item.id === detail.item.id)
 
   return (
     <main className="flex h-full flex-col bg-white">
@@ -49,7 +50,7 @@ export function Board({ isPublic, signedIn }: { isPublic: boolean; signedIn: boo
       )}
       <Sheet
         desktop={desktop}
-        open={detail?.open ?? false}
+        open={detailOpen}
         onOpenChange={(open) => setDetail((current) => current && { ...current, open })}
         title={detail?.item.kindName ?? ""}
       >

@@ -48,6 +48,9 @@ pub enum ToolCall {
     Cancel {
         id: i64,
     },
+    Delete {
+        id: i64,
+    },
     Settings {
         key: String,
         value: String,
@@ -181,7 +184,7 @@ impl ToolCall {
             },
             {
                 "name": "search",
-                "description": "Find saved links, files, and notes, and past chat messages. Returns up to 10 saved items, best first, each with its URL, and up to 5 parts of past messages that best answer it, best first.",
+                "description": "Find saved links, files, and notes, and past chat messages. Returns up to 10 saved items, best first, each with its id and URL, and up to 5 parts of past messages that best answer it, best first.",
                 "input_schema": { "type": "object", "properties": {
                     "query": { "type": "string", "description": "What the user is looking for, in a few words, such as \"hip exercise video\" or \"tokyo trip\". Omit it to list the newest saves, or, with `after` or `before`, everything from that time." },
                     "after": { "type": "string", "description": "Only items saved, or messages sent, at or after this local date and time, such as 2026-11-16T00:00:00. Work it out from the \"Now:\" line. Omit it unless the user names a time." },
@@ -206,6 +209,13 @@ impl ToolCall {
                 "description": "Cancel a pending reminder.",
                 "input_schema": { "type": "object", "required": ["id"], "properties": {
                     "id": { "type": "integer", "description": "Its id from the \"Pending reminders\" list." },
+                }},
+            },
+            {
+                "name": "delete",
+                "description": "Delete a saved link, file, or note for good. Delete only when one saved item clearly matches what the user asks. When several could, ask which one.",
+                "input_schema": { "type": "object", "required": ["id"], "properties": {
+                    "id": { "type": "integer", "description": "Its id from a `search` result in this chat. Search first when no result in this chat shows it." },
                 }},
             },
             {

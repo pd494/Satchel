@@ -6,7 +6,7 @@ use crate::usernames::Usernames;
 use crate::{EVENT_ID_HEADER, PAGE_DOMAIN, SPACE_ID_HEADER, SWIPED_ON_HEADER};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use jiff::{tz::TimeZone, Timestamp};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -237,15 +237,7 @@ impl Satchel {
         Ok(response)
     }
 
-    fn send_to_connections(&self, mut row: Saved) {
-        let message = if row.due_at.is_some() || row.vector.is_some() {
-            if let Some(description) = &mut row.description {
-                *description = description.chars().take(PAGE_DESCRIPTION_CHARS).collect();
-            }
-            json!({ "item": row })
-        } else {
-            json!({ "removed": row.id })
-        };
+    fn send_to_connections(&self, message: PageUpdate) {
         let public = self.page_is_public().unwrap_or(false);
         for socket in self.state.get_websockets() {
             let session: Option<String> = socket.deserialize_attachment().unwrap_or(None);
@@ -298,6 +290,25 @@ impl Satchel {
 }
 
 // --- Types ---------------------------------------------------------------------------------------
+
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+enum PageUpdate {
+    Item(Saved),
+    Removed(i64),
+}
+
+impl PageUpdate {
+    fn for_row(mut row: Saved) -> Self {
+        if row.due_at.is_none() && row.vector.is_none() {
+            return Self::Removed(row.id);
+        }
+        if let Some(description) = &mut row.description {
+            *description = description.chars().take(PAGE_DESCRIPTION_CHARS).collect();
+        }
+        Self::Item(row)
+    }
+}
 
 #[derive(Deserialize)]
 struct SignIn {
