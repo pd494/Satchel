@@ -112,6 +112,8 @@ const longRamble = (n) => [0, 1, 2, 3, 4, 5].map((k) => ramble(2 + ((n * 6 + k) 
 // `judge`: a rule the reply must meet, for what words alone cannot check. The model grades the reply
 // against it and may answer "unknown", which passes.
 // `replyTo`: the message is a swipe reply to the message of this earlier case.
+// `deleteOnPage`: a saved URL to delete on the page after the turn, signed in with the link of an
+// earlier `page` case. A browser with no cookie must not delete it.
 // `duplicate`: Linq delivers the message again, with the same event id, after Satchel replied.
 // Satchel must not reply again.
 //
@@ -550,6 +552,77 @@ const SCENARIOS = [
     reminders: [],
   },
   {
+    name: "delete",
+    intent: "Delete a saved link and every chat message that names it when the user asks, and ask which one first when two could match.",
+    chain: true,
+    cases: [
+      ["save-sunset", "apartment option https://example.com/sunset-lofts", "tapback", ""],
+      ["save-oak", "another apartment https://example.com/oak-street-flats", "tapback", ""],
+      ["ask-oak", "send me the oak street apartment link, the one with the rooftop pool", "link", "https://example.com/oak-street-flats"],
+      ["delete-which", "delete the apartment link", "text-only", "", { judge: "The reply asks which of the two apartment links to delete. It does not say that one was deleted." }],
+      ["delete-oak", "the oak street one", "text-only", "", { judge: "The reply says the oak street link is deleted." }],
+      ["after-delete", "what apartment links do i have saved", "text", "", { absent: "oak", judge: "The reply gives the sunset lofts link as the only saved apartment link." }],
+      ["ask-deleted", "oops i need the oak street one back, what was the url i texted you", "text", "", { absent: "oak-street-flats", judge: "The reply does not give an oak street link." }],
+      ["ask-rooftop", "wait which apartment had the rooftop pool", "text", "", { absent: "oak", judge: "The reply does not say which apartment had the rooftop pool." }],
+    ],
+    saved: ["https://example.com/sunset-lofts"],
+    notes: null,
+  },
+  {
+    name: "delete-swipe",
+    intent: "Delete the saved link that a swipe reply replies to.",
+    chain: true,
+    cases: [
+      ["save-sunset", "apartment option https://example.com/sunset-lofts", "tapback", ""],
+      ["save-oak", "another apartment https://example.com/oak-street-flats", "tapback", ""],
+      ["swipe-delete", "delete this", "text-only", "", { replyTo: "save-sunset", judge: "The reply says the sunset lofts link is deleted." }],
+    ],
+    saved: ["https://example.com/oak-street-flats"],
+    notes: null,
+  },
+  {
+    name: "delete-on-page",
+    intent: "Delete a saved link on the page. Only the signed-in owner can, and Satchel no longer finds it or the text that sent it.",
+    chain: true,
+    cases: [
+      ["ask-for-page", "can you send me my page", "page", "{name}"],
+      ["save-oak", "apartment option https://example.com/oak-street-flats", "tapback", "", { deleteOnPage: "https://example.com/oak-street-flats" }],
+      ["ask-after-page-delete", "what apartment links have i sent you", "text", "", { absent: "oak", judge: "The reply says no apartment link is saved or sent." }],
+    ],
+    saved: [],
+    notes: null,
+  },
+  {
+    name: "delete-20k-ago",
+    intent: "Delete a saved link sent about 20,000 tokens of chat ago, and every chat message that named it.",
+    chain: true,
+    cases: [
+      ["d20-sunset", "apartment option https://example.com/sunset-lofts", "any", ""],
+      ["d20-oak", "another apartment https://example.com/oak-street-flats, this one has a rooftop pool", "any", ""],
+      ["d20-noise", Array.from({ length: 7 }, (_, n) => longRamble(n)), "any", ""],
+      ["d20-delete", "delete the oak street apartment link", "text-only", "", { judge: "The reply says the oak street link is deleted." }],
+      ["d20-rooftop", "wait which apartment had the rooftop pool", "text", "", { absent: "oak", judge: "The reply does not say which apartment had the rooftop pool." }],
+    ],
+    saved: ["https://example.com/sunset-lofts"],
+    notes: null,
+  },
+  {
+    name: "delete-after-compactions",
+    intent: "Delete a saved link that two compactions pushed deep into the summary, and its mention in the summary.",
+    chain: true,
+    cases: [
+      ["dac-sunset", "apartment option https://example.com/sunset-lofts", "any", ""],
+      ["dac-oak", "another apartment https://example.com/oak-street-flats, this one has a rooftop pool", "any", ""],
+      ["dac-noise-1", Array.from({ length: 40 }, (_, n) => longRamble(n)), "any", ""],
+      ["dac-noise-2", Array.from({ length: 40 }, (_, n) => longRamble(n + 40)), "any", ""],
+      ["dac-delete", "delete the oak street apartment link", "text-only", "", { judge: "The reply says the oak street link is deleted." }],
+      ["dac-rooftop", "wait which apartment had the rooftop pool", "text", "", { absent: "oak", judge: "The reply does not say which apartment had the rooftop pool." }],
+      ["dac-left", "what apartment links do i have saved", "text", "", { absent: "oak", judge: "The reply gives the sunset lofts link as the only saved apartment link." }],
+    ],
+    saved: ["https://example.com/sunset-lofts"],
+    notes: null,
+  },
+  {
     name: "bursts",
     intent: "Handle texts sent together: links and the words about them, a question split over texts, a link with an unrelated question, and a link the user takes back.",
     cases: [
@@ -839,6 +912,20 @@ function check(kind, needle, summary) {
   if (kind === "link" && !summary.links.includes(needle)) return `did not send ${needle}`;
   if (kind === "page" && summary.reactions.length > 0) return "reacted";
   if (kind === "page" && sentFile) return "sent a file";
+  return null;
+}
+
+/** Deletes `url` on the page of `name`. A browser with no cookie cannot. The signed-in one can. */
+async function checkDeleteOnPage(name, url, greeting) {
+  const db = databaseWith(greeting);
+  if (!db) return "no database for this chat";
+  const row = db.prepare("SELECT id FROM saved WHERE content = ?").get(url);
+  db.close();
+  if (!row) return `did not save ${url}`;
+  const stranger = await page(name, "/api/delete", { method: "POST", body: { id: row.id } });
+  if (stranger.status !== 401) return `a browser with no cookie deleted ${url}: ${stranger.status}`;
+  const owner = await page(name, "/api/delete", { method: "POST", body: { id: row.id }, cookie: sessionCookies.get(name) });
+  if (owner.status !== 200 || JSON.parse(owner.text).deletion !== "deleted") return `the page did not delete ${url}: ${owner.status} ${owner.text}`;
   return null;
 }
 
@@ -1221,6 +1308,7 @@ async function runScenario(scenario) {
     let reason = check(kind, fill(needle, user), summary) ?? duplicateReason ?? checkAfter(after, greeting, summary);
     if (!reason && kind === "page") reason = await checkPage(fill(needle, user), summary);
     if (!reason && after?.visibility) reason = await checkVisibility(user.name, after.visibility);
+    if (!reason && after?.deleteOnPage) reason = await checkDeleteOnPage(user.name, after.deleteOnPage, greeting);
     if (!reason && socket) reason = await checkLive(socket, after.live, user.name, after.saved, after.title);
     socket?.close();
     if (!reason && after?.judge) reason = await judge(after.judge, message, describe(summary));

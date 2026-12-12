@@ -1,12 +1,12 @@
 use crate::agent::Agent;
 use crate::linq::{LinqClient, Part};
 use crate::media::{Kind, Link, Media};
-use crate::tools::{Remind, Search, Tapback, ToolCall, ToolResult};
+use crate::tools::{Only, Remind, Search, Tapback, ToolCall, ToolResult};
 use crate::usernames::Usernames;
 use crate::{EVENT_ID_HEADER, PAGE_DOMAIN, SPACE_ID_HEADER, SWIPED_ON_HEADER};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use jiff::{tz::TimeZone, Timestamp};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -61,6 +61,7 @@ impl DurableObject for Satchel {
             (Method::Get, "/api/items") => self.items(&req),
             (Method::Post, "/api/sign-in") => self.sign_in(req).await,
             (Method::Post, "/api/visibility") => self.set_visibility(req).await,
+            (Method::Post, "/api/delete") => self.delete_from_page(req).await,
             _ => Response::error("not found", 404),
         }
     }
@@ -191,6 +192,22 @@ impl Satchel {
         Self::json(json!({ "public": visibility.public }))
     }
 
+    async fn delete_from_page(&self, mut req: Request) -> Result<Response> {
+        if !self.signed_in(&req)? {
+            return Ok(Self::json(json!({ "error": "Sign in first." }))?.with_status(401));
+        }
+        let Ok(request) = req.json::<DeleteRequest>().await else {
+            return Response::error("bad request", 400);
+        };
+        let deletion = match self.delete(request.id, None).await? {
+            Deletion::Deleted => "deleted",
+            Deletion::ReminderOff => "reminder-off",
+            Deletion::NoteOff => "note-off",
+            Deletion::Missing => "missing",
+        };
+        Self::json(json!({ "deletion": deletion }))
+    }
+
     fn items(&self, req: &Request) -> Result<Response> {
         if !self.can_view(req)? {
             return Response::error("This page is private.", 401);
@@ -237,15 +254,7 @@ impl Satchel {
         Ok(response)
     }
 
-    fn send_to_connections(&self, mut row: Saved) {
-        let message = if row.due_at.is_some() || row.vector.is_some() {
-            if let Some(description) = &mut row.description {
-                *description = description.chars().take(PAGE_DESCRIPTION_CHARS).collect();
-            }
-            json!({ "item": row })
-        } else {
-            json!({ "removed": row.id })
-        };
+    fn send_to_connections(&self, message: PageUpdate) {
         let public = self.page_is_public().unwrap_or(false);
         for socket in self.state.get_websockets() {
             let session: Option<String> = socket.deserialize_attachment().unwrap_or(None);
@@ -299,6 +308,25 @@ impl Satchel {
 
 // --- Types ---------------------------------------------------------------------------------------
 
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+enum PageUpdate {
+    Item(Saved),
+    Removed(i64),
+}
+
+impl PageUpdate {
+    fn for_row(mut row: Saved) -> Self {
+        if row.due_at.is_none() && row.vector.is_none() {
+            return Self::Removed(row.id);
+        }
+        if let Some(description) = &mut row.description {
+            *description = description.chars().take(PAGE_DESCRIPTION_CHARS).collect();
+        }
+        Self::Item(row)
+    }
+}
+
 #[derive(Deserialize)]
 struct SignIn {
     token: String,
@@ -307,6 +335,31 @@ struct SignIn {
 #[derive(Deserialize)]
 struct Visibility {
     public: bool,
+}
+
+#[derive(Deserialize)]
+struct DeleteRequest {
+    id: i64,
+}
+
+/// The model's reply to the texts sent together.
+pub(super) struct AgentReply {
+    text: String,
+    tools: Option<String>,
+    deleted_an_item: bool,
+}
+
+pub(super) enum Deletion {
+    Deleted,
+    ReminderOff,
+    NoteOff,
+    Missing,
+}
+
+/// The model's JSON from the delete prompt.
+#[derive(Deserialize)]
+struct SummaryRewrite {
+    summary: String,
 }
 
 /// The model's JSON from the compact prompt.
@@ -338,6 +391,8 @@ const PAGE_DESCRIPTION_CHARS: usize = 500;
 const SYSTEM_PROMPT: &str = include_str!("../prompts/system_prompt.md");
 
 const COMPACT_PROMPT: &str = include_str!("../prompts/compact.md");
+
+const DELETE_PROMPT: &str = include_str!("../prompts/delete.md");
 
 const COMPACT_AT_TOKENS: usize = 80_000;
 
@@ -375,7 +430,7 @@ const LONG_MESSAGE: usize = 500;
 /// the same 4,000.
 const SAVED_TEXT_SEARCHED: usize = 4_000;
 
-const NOT_PENDING: &str = "that reminder already fired or was canceled.";
+const NOT_PENDING: &str = "that reminder already fired or was deleted.";
 
 const INTRO: &str = "Hey, I'm Satchel! Text me links, photos, notes, and files and I'll save them. Later, ask me for anything you saved, even if you only remember a bit of it. I can also remind you of things.\n\nYou also get your own page with everything you save. Pick a username for it.";
 
