@@ -396,12 +396,13 @@ impl Satchel {
             .exec("DELETE FROM saved WHERE id = ?", Some(vec![id.into()]))?;
         self.send_to_connections(PageUpdate::Removed(id));
 
-        // Answered texts and replies that name the item. The tool replay holds it as JSON text.
+        // Each answered turn that names the item: the user's text, and Satchel's reply with it.
+        // The tool replay holds the item as JSON text.
         let content_in_json = serde_json::to_string(&row.content)?;
         let content_in_json = &content_in_json[1..content_in_json.len() - 1];
-        let delete_chat_query = "DELETE FROM messages WHERE (role = 'assistant' OR sent = 1) \
-            AND (id = ?1 OR instr(lower(content), lower(?2)) > 0 \
-            OR instr(lower(tools), lower(?3)) > 0)";
+        let delete_chat_query = "DELETE FROM messages WHERE sent = 1 AND (id = ?1 OR id IN \
+            (SELECT turn FROM chat WHERE instr(lower(content), lower(?2)) > 0 \
+            OR instr(lower(tools), lower(?3)) > 0))";
         self.sql.exec(
             delete_chat_query,
             Some(vec![

@@ -558,10 +558,12 @@ const SCENARIOS = [
     cases: [
       ["save-sunset", "apartment option https://example.com/sunset-lofts", "tapback", ""],
       ["save-oak", "another apartment https://example.com/oak-street-flats", "tapback", ""],
+      ["ask-oak", "send me the oak street apartment link, the one with the rooftop pool", "link", "https://example.com/oak-street-flats"],
       ["delete-which", "delete the apartment link", "text-only", "", { judge: "The reply asks which of the two apartment links to delete. It does not say that one was deleted." }],
       ["delete-oak", "the oak street one", "text-only", "", { judge: "The reply says the oak street link is deleted." }],
       ["after-delete", "what apartment links do i have saved", "text", "", { absent: "oak", judge: "The reply gives the sunset lofts link as the only saved apartment link." }],
       ["ask-deleted", "oops i need the oak street one back, what was the url i texted you", "text", "", { absent: "oak-street-flats", judge: "The reply does not give an oak street link." }],
+      ["ask-rooftop", "wait which apartment had the rooftop pool", "text", "", { absent: "oak", judge: "The reply does not say which apartment had the rooftop pool." }],
     ],
     saved: ["https://example.com/sunset-lofts"],
     notes: null,
