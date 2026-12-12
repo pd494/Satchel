@@ -75,37 +75,55 @@ impl Satchel {
                 None => self
                     .onboard(&messages_to_answer, newest_message)
                     .await
-                    .map(|text| (text, None)),
+                    .map(|text| AgentReply {
+                        text,
+                        tools: None,
+                        deleted_an_item: false,
+                    }),
             };
-            let (text, tools) = match reply {
+            let reply = match reply {
                 Ok(reply) => reply,
                 Err(error) => {
                     console_error!("reply failed: {error}");
-                    if newest_message.is_reminder() {
-                        (newest_message.content.clone(), None)
+                    let text = if newest_message.is_reminder() {
+                        newest_message.content.clone()
                     } else {
-                        (SORRY.to_string(), None)
+                        SORRY.to_string()
+                    };
+                    AgentReply {
+                        text,
+                        tools: None,
+                        deleted_an_item: false,
                     }
                 }
             };
+            let text = reply.text;
             if text.is_empty() {
                 self.show_typing(space_id, false).await;
             }
 
             // Mark the texts answered and store the reply before it is sent. A failed send is
-            // not tried again.
-            let answered_query =
-                "UPDATE messages SET sent = 1 WHERE role = 'user' AND sent = 0 AND id <= ?";
-            self.sql
-                .exec(answered_query, Some(vec![newest_message.id.into()]))?;
-            let insert_query =
-                "INSERT INTO messages (role, reply_to, content, tools) VALUES ('assistant', ?, ?, ?)";
-            let values = vec![
-                newest_message.event_id.as_str().into(),
-                text.as_str().into(),
-                tools.as_deref().into(),
-            ];
-            self.sql.exec(insert_query, Some(values))?;
+            // not tried again. A turn that deleted a saved item leaves no trace: its texts go,
+            // and the reply is not stored.
+            if reply.deleted_an_item {
+                let delete_query =
+                    "DELETE FROM messages WHERE role = 'user' AND sent = 0 AND id <= ?";
+                self.sql
+                    .exec(delete_query, Some(vec![newest_message.id.into()]))?;
+            } else {
+                let answered_query =
+                    "UPDATE messages SET sent = 1 WHERE role = 'user' AND sent = 0 AND id <= ?";
+                self.sql
+                    .exec(answered_query, Some(vec![newest_message.id.into()]))?;
+                let insert_query = "INSERT INTO messages (role, reply_to, content, tools) \
+                    VALUES ('assistant', ?, ?, ?)";
+                let values = vec![
+                    newest_message.event_id.as_str().into(),
+                    text.as_str().into(),
+                    reply.tools.as_deref().into(),
+                ];
+                self.sql.exec(insert_query, Some(values))?;
+            }
 
             // Split the reply into Linq parts: the text, then each URL once. Linq requires a link
             // or media part to be the only part.

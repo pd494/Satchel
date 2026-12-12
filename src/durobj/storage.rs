@@ -91,7 +91,7 @@ impl Satchel {
                 ]),
             )?
             .one()?;
-        self.send_to_connections(row);
+        self.send_to_connections(PageUpdate::for_row(row));
         Ok(())
     }
 
@@ -273,7 +273,7 @@ impl Satchel {
             )?
             .one()?;
         let id = row.id;
-        self.send_to_connections(row);
+        self.send_to_connections(PageUpdate::for_row(row));
         Ok(id)
     }
 }

@@ -33,6 +33,13 @@ impl ToolResult {
     }
 }
 
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+pub enum Only {
+    Reminder,
+    Note,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "name", content = "input", rename_all = "lowercase")]
 pub enum ToolCall {
@@ -45,8 +52,9 @@ pub enum ToolCall {
     },
     Remind(Remind),
     Search(Search),
-    Cancel {
+    Delete {
         id: i64,
+        only: Option<Only>,
     },
     Settings {
         key: String,
@@ -181,7 +189,7 @@ impl ToolCall {
             },
             {
                 "name": "search",
-                "description": "Find saved links, files, and notes, and past chat messages. Returns up to 10 saved items, best first, each with its URL, and up to 5 parts of past messages that best answer it, best first.",
+                "description": "Find saved links, files, and notes, and past chat messages. Returns up to 10 saved items, best first, each with its id and URL, and up to 5 parts of past messages that best answer it, best first.",
                 "input_schema": { "type": "object", "properties": {
                     "query": { "type": "string", "description": "What the user is looking for, in a few words, such as \"hip exercise video\" or \"tokyo trip\". Omit it to list the newest saves, or, with `after` or `before`, everything from that time." },
                     "after": { "type": "string", "description": "Only items saved, or messages sent, at or after this local date and time, such as 2026-11-16T00:00:00. Work it out from the \"Now:\" line. Omit it unless the user names a time." },
@@ -192,7 +200,7 @@ impl ToolCall {
                 "name": "remind",
                 "description": "Set a reminder, or move a pending one.",
                 "input_schema": { "type": "object", "required": ["note"], "properties": {
-                    "id": { "type": "integer", "description": "To move a pending reminder: its id from the \"Pending reminders\" list. Send its `repeat` and `until` again, unless the user changes them. Its note stays the same. To change the note, cancel the reminder and set a new one. Omit it to set a new reminder." },
+                    "id": { "type": "integer", "description": "To move a pending reminder: its id from the \"Pending reminders\" list. Send its `repeat` and `until` again, unless the user changes them. Its note stays the same. To change the note, delete the reminder and set a new one. Omit it to set a new reminder." },
                     "note": { "type": "string", "description": "What to remind the user about, in their words." },
                     "at": { "type": "string", "description": "For a clock time or date (\"at 3\", \"friday 9 am\"): the local date and time to fire, no offset, such as 2026-11-24T09:00:00. Send exactly one of `at` or `after`." },
                     "after": { "type": "string", "description": "For an amount of time from now (\"in 1 minute\", \"in 3 months\"): an ISO 8601 duration. PT30S = 30 seconds, PT1M = 1 minute, PT2H = 2 hours, P3D = 3 days, P3M = 3 months. Send exactly one of `at` or `after`." },
@@ -202,10 +210,11 @@ impl ToolCall {
                 }},
             },
             {
-                "name": "cancel",
-                "description": "Cancel a pending reminder.",
+                "name": "delete",
+                "description": "Delete a saved link, file, note, or reminder for good, and every chat message that names it. Delete only when one saved item clearly matches what the user asks. When several could, ask which one.",
                 "input_schema": { "type": "object", "required": ["id"], "properties": {
-                    "id": { "type": "integer", "description": "Its id from the \"Pending reminders\" list." },
+                    "id": { "type": "integer", "description": "Its id from the \"Pending reminders\" list or a `search` result in this chat. Search first when neither shows it." },
+                    "only": { "type": "string", "enum": ["reminder", "note"], "description": "When a reminder is on a saved note and the user names only one of them: the one to delete. The other stays. Omit it to delete both." },
                 }},
             },
             {

@@ -64,6 +64,17 @@ export class Queries {
     },
   })
 
+  static readonly delete = mutationOptions({
+    mutationFn: Api.delete,
+    onSuccess: (deletion) => {
+      if (deletion !== "signed-out") return
+      Queries.client.setQueryData(Queries.access.queryKey, (access) => {
+        if (!access || access.status !== "found") return access
+        return { ...access, signedIn: false, canView: access.isPublic }
+      })
+    },
+  })
+
   private static async reconnect() {
     const access = await Queries.client.fetchQuery({ ...Queries.access, staleTime: 0 })
     if (access.status === "found" && access.canView) {
