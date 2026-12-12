@@ -593,6 +593,36 @@ const SCENARIOS = [
     notes: null,
   },
   {
+    name: "delete-20k-ago",
+    intent: "Delete a saved link sent about 20,000 tokens of chat ago, and every chat message that named it.",
+    chain: true,
+    cases: [
+      ["d20-sunset", "apartment option https://example.com/sunset-lofts", "any", ""],
+      ["d20-oak", "another apartment https://example.com/oak-street-flats, this one has a rooftop pool", "any", ""],
+      ["d20-noise", Array.from({ length: 7 }, (_, n) => longRamble(n)), "any", ""],
+      ["d20-delete", "delete the oak street apartment link", "text-only", "", { judge: "The reply says the oak street link is deleted." }],
+      ["d20-rooftop", "wait which apartment had the rooftop pool", "text", "", { absent: "oak", judge: "The reply does not say which apartment had the rooftop pool." }],
+    ],
+    saved: ["https://example.com/sunset-lofts"],
+    notes: null,
+  },
+  {
+    name: "delete-after-compactions",
+    intent: "Delete a saved link that two compactions pushed deep into the summary, and its mention in the summary.",
+    chain: true,
+    cases: [
+      ["dac-sunset", "apartment option https://example.com/sunset-lofts", "any", ""],
+      ["dac-oak", "another apartment https://example.com/oak-street-flats, this one has a rooftop pool", "any", ""],
+      ["dac-noise-1", Array.from({ length: 40 }, (_, n) => longRamble(n)), "any", ""],
+      ["dac-noise-2", Array.from({ length: 40 }, (_, n) => longRamble(n + 40)), "any", ""],
+      ["dac-delete", "delete the oak street apartment link", "text-only", "", { judge: "The reply says the oak street link is deleted." }],
+      ["dac-rooftop", "wait which apartment had the rooftop pool", "text", "", { absent: "oak", judge: "The reply does not say which apartment had the rooftop pool." }],
+      ["dac-left", "what apartment links do i have saved", "text", "", { absent: "oak", judge: "The reply gives the sunset lofts link as the only saved apartment link." }],
+    ],
+    saved: ["https://example.com/sunset-lofts"],
+    notes: null,
+  },
+  {
     name: "bursts",
     intent: "Handle texts sent together: links and the words about them, a question split over texts, a link with an unrelated question, and a link the user takes back.",
     cases: [

@@ -6,12 +6,12 @@ export type Access =
 
 type VisibilityChange = { status: "changed"; isPublic: boolean } | { status: "signed-out" }
 
-export type Deletion = "deleted" | "reminder-off" | "missing" | "signed-out"
+export type Deletion = "deleted" | "missing" | "signed-out"
 
 export class Api {
   private static readonly PAGE = v.object({ public: v.boolean(), signed_in: v.boolean() })
   private static readonly VISIBILITY = v.object({ public: v.boolean() })
-  private static readonly DELETION = v.object({ deletion: v.picklist(["deleted", "reminder-off", "missing"]) })
+  private static readonly DELETION = v.object({ deletion: v.picklist(["deleted", "missing"]) })
 
   static async page(): Promise<Access> {
     const response = await fetch("/api/page", { cache: "no-store" })

@@ -10,7 +10,7 @@ impl Satchel {
         &self,
         texts: &[UnansweredMessage],
         username: &str,
-    ) -> Result<(String, Option<String>)> {
+    ) -> Result<AgentReply> {
         let message = texts.last().expect("a reply answers a text");
         let summary = self.summary()?;
         let through = summary.as_ref().map(|summary| summary.through);
@@ -31,7 +31,7 @@ impl Satchel {
         }
 
         let mut page_link_asked = false;
-        let mut delete_called = false;
+        let mut deleted_an_item = false;
         let mut step = 0;
         let text = loop {
             let (text, calls) = self
@@ -46,9 +46,6 @@ impl Satchel {
             for call in &calls {
                 if matches!(call, Ok(ToolCall::PageLink {})) {
                     page_link_asked = true;
-                }
-                if matches!(call, Ok(ToolCall::Delete { .. })) {
-                    delete_called = true;
                 }
             }
             if calls.is_empty() || step == MAX_STEPS {
@@ -101,6 +98,12 @@ impl Satchel {
                     Some(refusal) => ToolResult::Error(refusal),
                     None => self.run_tool(call, message).await?,
                 };
+                if matches!(
+                    (call, &result),
+                    (Ok(ToolCall::Delete { .. }), ToolResult::Done(_))
+                ) {
+                    deleted_an_item = true;
+                }
                 results.push(result);
             }
             // A `react` call ends the model's reply. A tapback means it has nothing to say.
@@ -116,22 +119,11 @@ impl Satchel {
             }
         };
 
-        // The tool calls of this run and their results. Later turns see them. A run that deleted
-        // a saved item leaves out its searches. Their results name that item.
-        let mut dropped_search_ids = HashSet::new();
+        // The tool calls of this run and their results. Later turns see them.
         let mut tool_messages = Vec::new();
         for model_message in &context[context_before_run..] {
             let mut tool_blocks = Vec::new();
             for block in model_message["content"].as_array().into_iter().flatten() {
-                if delete_called && block["type"] == "tool_use" && block["name"] == "search" {
-                    dropped_search_ids.insert(block["id"].clone());
-                    continue;
-                }
-                if block["type"] == "tool_result"
-                    && dropped_search_ids.contains(&block["tool_use_id"])
-                {
-                    continue;
-                }
                 if block["type"] == "tool_use" || block["type"] == "tool_result" {
                     tool_blocks.push(block.clone());
                 }
@@ -147,12 +139,16 @@ impl Satchel {
             Some(Value::Array(tool_messages).to_string())
         };
 
-        let text = text.trim().to_string();
-        if !page_link_asked {
-            return Ok((text, tools));
+        let mut text = text.trim().to_string();
+        if page_link_asked {
+            let link = self.page_link(username)?;
+            text = format!("{text}\n{link}").trim().to_string();
         }
-        let link = self.page_link(username)?;
-        Ok((format!("{text}\n{link}").trim().to_string(), tools))
+        Ok(AgentReply {
+            text,
+            tools,
+            deleted_an_item,
+        })
     }
 
     pub(super) async fn run_tool(
@@ -174,17 +170,22 @@ impl Satchel {
             }
             ToolCall::Remind(remind) => self.remind(remind, message.id),
             ToolCall::Search(search) => self.search(search, message.turn()).await,
-            ToolCall::Delete { id } => Ok(match self.delete(*id).await? {
+            ToolCall::Delete { id, only } => {
+                Ok(match self.delete(*id, *only).await? {
                 Deletion::Deleted => ToolResult::Done(
                     "ok, deleted. The item and every chat message that named it are gone for good. Tell the user what you deleted.".to_string(),
                 ),
                 Deletion::ReminderOff => ToolResult::Done(
-                    "ok, the reminder is off. Its text is also a saved note, and the note stays. Call delete again only if the user wants the note gone too.".to_string(),
+                    "ok, the reminder is off. The saved note stays.".to_string(),
+                ),
+                Deletion::NoteOff => ToolResult::Done(
+                    "ok, the saved note is deleted. The reminder stays.".to_string(),
                 ),
                 Deletion::Missing => {
                     ToolResult::Error("no saved item has that id. Search again.".to_string())
                 }
-            }),
+            })
+            }
             ToolCall::Settings { key, value } => self.apply_setting(key, value),
             ToolCall::PageLink {} => Ok(ToolResult::Done(PAGE_LINK_ADDED.to_string())),
         }
@@ -342,8 +343,8 @@ impl Satchel {
     }
 
     /// Deletes saved item `id`, every chat message that names it, and its mentions in the
-    /// summary. A pending reminder on a saved note only turns off.
-    pub(super) async fn delete(&self, id: i64) -> Result<Deletion> {
+    /// summary. When the row is both a reminder and a saved note, `only` deletes one of them.
+    pub(super) async fn delete(&self, id: i64, only: Option<Only>) -> Result<Deletion> {
         let select_query = "SELECT id, message_id, media, content, title, context, description, \
             created_at, due_at, image_ratio, vector FROM saved WHERE id = ?";
         let mut rows: Vec<Saved> = self
@@ -353,9 +354,19 @@ impl Satchel {
         let Some(row) = rows.pop() else {
             return Ok(Deletion::Missing);
         };
-        if row.due_at.is_some() && row.vector.is_some() {
-            self.set_reminder(id, None)?;
-            return Ok(Deletion::ReminderOff);
+        match only {
+            Some(Only::Reminder) if row.vector.is_some() => {
+                self.set_reminder(id, None)?;
+                return Ok(Deletion::ReminderOff);
+            }
+            Some(Only::Note) if row.due_at.is_some() => {
+                let update_query =
+                    "UPDATE saved SET vector = NULL, context = NULL WHERE id = ? RETURNING *";
+                let row: Saved = self.sql.exec(update_query, Some(vec![id.into()]))?.one()?;
+                self.send_to_connections(PageUpdate::for_row(row));
+                return Ok(Deletion::NoteOff);
+            }
+            _ => {}
         }
 
         // One model call writes the summary again without the item. A failed call deletes nothing.

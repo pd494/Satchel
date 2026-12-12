@@ -8,7 +8,6 @@ import type { Saved } from "@/model/saved"
 
 const DELETION_TOASTS = {
   deleted: "Deleted",
-  "reminder-off": "Reminder turned off. The note stays.",
   missing: "Already deleted",
   "signed-out": "Sign in to delete",
 } as const

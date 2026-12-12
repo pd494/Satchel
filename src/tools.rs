@@ -33,6 +33,13 @@ impl ToolResult {
     }
 }
 
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+pub enum Only {
+    Reminder,
+    Note,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "name", content = "input", rename_all = "lowercase")]
 pub enum ToolCall {
@@ -47,6 +54,7 @@ pub enum ToolCall {
     Search(Search),
     Delete {
         id: i64,
+        only: Option<Only>,
     },
     Settings {
         key: String,
@@ -206,6 +214,7 @@ impl ToolCall {
                 "description": "Delete a saved link, file, note, or reminder for good, and every chat message that names it. Delete only when one saved item clearly matches what the user asks. When several could, ask which one.",
                 "input_schema": { "type": "object", "required": ["id"], "properties": {
                     "id": { "type": "integer", "description": "Its id from the \"Pending reminders\" list or a `search` result in this chat. Search first when neither shows it." },
+                    "only": { "type": "string", "enum": ["reminder", "note"], "description": "When a reminder is on a saved note and the user names only one of them: the one to delete. The other stays. Omit it to delete both." },
                 }},
             },
             {

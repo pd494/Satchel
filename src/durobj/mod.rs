@@ -1,7 +1,7 @@
 use crate::agent::Agent;
 use crate::linq::{LinqClient, Part};
 use crate::media::{Kind, Link, Media};
-use crate::tools::{Remind, Search, Tapback, ToolCall, ToolResult};
+use crate::tools::{Only, Remind, Search, Tapback, ToolCall, ToolResult};
 use crate::usernames::Usernames;
 use crate::{EVENT_ID_HEADER, PAGE_DOMAIN, SPACE_ID_HEADER, SWIPED_ON_HEADER};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
@@ -199,9 +199,10 @@ impl Satchel {
         let Ok(request) = req.json::<DeleteRequest>().await else {
             return Response::error("bad request", 400);
         };
-        let deletion = match self.delete(request.id).await? {
+        let deletion = match self.delete(request.id, None).await? {
             Deletion::Deleted => "deleted",
             Deletion::ReminderOff => "reminder-off",
+            Deletion::NoteOff => "note-off",
             Deletion::Missing => "missing",
         };
         Self::json(json!({ "deletion": deletion }))
@@ -341,9 +342,17 @@ struct DeleteRequest {
     id: i64,
 }
 
+/// The model's reply to the texts sent together.
+pub(super) struct AgentReply {
+    text: String,
+    tools: Option<String>,
+    deleted_an_item: bool,
+}
+
 pub(super) enum Deletion {
     Deleted,
     ReminderOff,
+    NoteOff,
     Missing,
 }
 
