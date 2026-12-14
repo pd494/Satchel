@@ -3,7 +3,8 @@ name: Eval
 # Runs the E2E cases against the real model nightly, or when started by hand, in three shards side
 # by side. A scenario with a failed case runs once more, and a case that fails twice fails the run.
 # Each shard writes its failures to its job summary. A failed nightly run comments them on the open
-# "Nightly eval failures" issue, or opens it. A passing nightly run closes it.
+# "Nightly eval failures" issue, or opens it. A passing nightly run closes it. GitHub can start a
+# nightly run many hours late. A nightly run that starts between 0 AM and 5 PM Pacific is skipped.
 on:
   schedule:
     - cron: "0 19 * * *"
@@ -17,7 +18,21 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
 
 jobs:
+  window:
+    name: Skip a nightly run between 0 AM and 5 PM Pacific
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      open: ${{ steps.hour.outputs.open }}
+    steps:
+      - id: hour
+        run: |
+          hour=$(TZ=America/Los_Angeles date +%-H)
+          if [ "$hour" -ge 17 ] || [ "$GITHUB_EVENT_NAME" != schedule ]; then echo open=true >> "$GITHUB_OUTPUT"; fi
+
   eval:
+    needs: window
+    if: ${{ needs.window.outputs.open == 'true' }}
     name: End-to-end with the real model (${{ matrix.shard }}/3)
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -54,7 +69,7 @@ jobs:
   nightly-issue:
     name: Nightly eval issue
     needs: eval
-    if: ${{ always() && github.event_name == 'schedule' }}
+    if: ${{ always() && github.event_name == 'schedule' && needs.eval.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
