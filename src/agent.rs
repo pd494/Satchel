@@ -53,8 +53,6 @@ extern "C" {
 pub struct Agent {
     ai: AiBinding,
     tools: Value,
-    /// `EVAL_RUN` tags each AI Gateway log with the eval run that made it.
-    eval_run: Option<String>,
 }
 
 impl Agent {
@@ -68,14 +66,13 @@ impl Agent {
         Ok(Self {
             ai: ai.unchecked_into(),
             tools: ToolCall::definitions(),
-            eval_run: env.var("EVAL_RUN").ok().map(|run| run.to_string()),
         })
     }
 
     pub async fn run_model(
         &self,
         context: &mut Vec<Value>,
-        mut metadata: Value,
+        metadata: Value,
         response_schema: Option<&Value>,
     ) -> Result<(String, Calls)> {
         let (system, messages) = context.split_first().ok_or("the context is empty")?;
@@ -98,9 +95,6 @@ impl Agent {
                 MODEL_TIMEOUT_MS
             }
         };
-        if let Some(run) = &self.eval_run {
-            metadata["eval_run"] = json!(run);
-        }
         let options = Self::gateway(metadata, timeout_ms);
         let mut output = self.call(MODEL, &input, Some(&options)).await?;
         let mut text = String::new();
