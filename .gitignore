@@ -16,3 +16,5 @@ landing/assets/
 dist/
 page/dist
 page/node_modules
+src/desktop/Cargo.lock
+src/desktop/gen

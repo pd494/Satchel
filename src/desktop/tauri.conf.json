@@ -1,0 +1,21 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Satchel",
+  "identifier": "com.textsatchel.desktop",
+  "build": {
+    "removeUnusedCommands": true
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [],
+    "security": {
+      "capabilities": []
+    }
+  },
+  "bundle": {
+    "icon": [
+      "icons/icon.ico",
+      "../../page/public/avatar.png"
+    ]
+  }
+}
