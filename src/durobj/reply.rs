@@ -220,6 +220,7 @@ impl Satchel {
 
     pub(super) fn page_link(&self, username: &str) -> Result<String> {
         let token = self.new_token(Token::SignIn)?;
-        Ok(format!("https://{username}.{PAGE_DOMAIN}/?token={token}"))
+        let suffix = page_suffix(&self.env);
+        Ok(format!("https://{username}{suffix}/?token={token}"))
     }
 }

@@ -96,9 +96,7 @@ impl Satchel {
     }
 
     pub(super) fn new_token(&self, kind: Token) -> Result<String> {
-        let mut random = vec![0u8; kind.bytes()];
-        getrandom::getrandom(&mut random).map_err(|error| Error::RustError(error.to_string()))?;
-        let token = URL_SAFE_NO_PAD.encode(random);
+        let token = Self::random_token(kind.bytes())?;
         let table = kind.table();
         let expired_query = format!("DELETE FROM {table} WHERE expires_at <= unixepoch()");
         self.sql.exec(&expired_query, None)?;
@@ -112,6 +110,12 @@ impl Satchel {
             ]),
         )?;
         Ok(token)
+    }
+
+    pub(super) fn random_token(bytes: usize) -> Result<String> {
+        let mut random = vec![0u8; bytes];
+        getrandom::getrandom(&mut random).map_err(|error| Error::RustError(error.to_string()))?;
+        Ok(URL_SAFE_NO_PAD.encode(random))
     }
 
     pub(super) fn hash(token: &str) -> String {
@@ -225,6 +229,13 @@ impl Satchel {
         Ok(turn)
     }
 
+    /// The `message_id` for what an app saves in one call. No text goes with it, so it is a new
+    /// negative number. Saving an item again from an app keeps the text it came from.
+    pub(super) fn new_app_save_id(&self) -> Result<i64> {
+        let select_query = "SELECT min(0, COALESCE(min(message_id), 0)) - 1 AS id FROM saved";
+        Ok(self.sql.exec(select_query, None)?.one::<ItemId>()?.id)
+    }
+
     pub(super) fn upsert_saved(
         &self,
         message_id: i64,
@@ -235,7 +246,8 @@ impl Satchel {
         let insert_query =
             "INSERT INTO saved (message_id, media, content, title, context, description, vector, \
             image, image_ratio) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) \
-            ON CONFLICT (content) DO UPDATE SET message_id = excluded.message_id, \
+            ON CONFLICT (content) DO UPDATE SET \
+            message_id = iif(excluded.message_id > 0, excluded.message_id, message_id), \
             title = COALESCE(excluded.title, title), \
             context = COALESCE(excluded.context, context), \
             description = COALESCE(excluded.description, description), \

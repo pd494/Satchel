@@ -3,23 +3,25 @@ use crate::linq::{LinqClient, Part};
 use crate::media::{Kind, Link, Media};
 use crate::tools::{Only, Remind, Search, Tapback, ToolCall, ToolResult};
 use crate::usernames::Usernames;
-use crate::{EVENT_ID_HEADER, PAGE_DOMAIN, SPACE_ID_HEADER, SWIPED_ON_HEADER};
+use crate::{page_suffix, EVENT_ID_HEADER, ORIGIN_HEADER, SPACE_ID_HEADER, SWIPED_ON_HEADER};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use jiff::{tz::TimeZone, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use worker::{
     console_error, durable_object, DurableObject, Env, Error, Method, Request, Response, Result,
-    SqlStorage, State, WebSocket, WebSocketIncomingMessage, WebSocketPair,
+    SqlStorage, State, Url, WebSocket, WebSocketIncomingMessage, WebSocketPair,
 };
 
+mod apps;
 mod context;
 mod harness;
 mod reply;
 pub mod schema;
+mod staging;
 mod storage;
 
 use schema::*;
@@ -62,6 +64,13 @@ impl DurableObject for Satchel {
             (Method::Post, "/api/sign-in") => self.sign_in(req).await,
             (Method::Post, "/api/visibility") => self.set_visibility(req).await,
             (Method::Post, "/api/delete") => self.delete_from_page(req).await,
+            (Method::Get, "/api/apps") => self.apps(&req),
+            (Method::Post, "/api/apps/request") => self.show_access_request(req).await,
+            (Method::Post, "/api/apps/allow") => self.allow_app(req).await,
+            (Method::Post, "/api/apps/disconnect") => self.disconnect_app(req).await,
+            (Method::Post, "/oauth/token") => self.issue_tokens(req).await,
+            (Method::Post, "/mcp") => self.mcp(req).await,
+            (Method::Post, "/staging/sign-in") => self.staging_sign_in(req).await,
             _ => Response::error("not found", 404),
         }
     }
@@ -196,7 +205,7 @@ impl Satchel {
         if !self.signed_in(&req)? {
             return Ok(Self::json(json!({ "error": "Sign in first." }))?.with_status(401));
         }
-        let Ok(request) = req.json::<DeleteRequest>().await else {
+        let Ok(request) = req.json::<ItemId>().await else {
             return Response::error("bad request", 400);
         };
         let deletion = match self.delete(request.id, None).await? {
@@ -338,7 +347,7 @@ struct Visibility {
 }
 
 #[derive(Deserialize)]
-struct DeleteRequest {
+struct ItemId {
     id: i64,
 }
 
@@ -383,6 +392,16 @@ const SPACE_ID_KEY: &str = "space_id";
 const SESSION_COOKIE: &str = "__Host-session";
 
 const PAGE_SIZE: i64 = 200;
+
+const TOKEN_BYTES: usize = 32;
+
+/// An app swaps its one-time code right after the user taps Allow.
+const APP_CODE_SECONDS: i64 = 5 * 60;
+
+const APP_ACCESS_SECONDS: i64 = 60 * 60;
+
+/// An app that does not come back for this long must ask again.
+const APP_IDLE_SECONDS: i64 = 90 * 24 * 60 * 60;
 
 const MAX_IMAGE_BYTES: usize = 1_000_000;
 

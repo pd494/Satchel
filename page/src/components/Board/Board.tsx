@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query"
 import { useDeferredValue, useMemo, useState, useSyncExternalStore } from "react"
 
+import { Apps } from "@/components/Apps/Apps"
 import { Detail } from "@/components/Detail/Detail"
 import { EmptyState } from "@/components/EmptyState/EmptyState"
 import { FilterMenu } from "@/components/FilterMenu/FilterMenu"
@@ -38,7 +39,12 @@ export function Board({ isPublic, signedIn }: { isPublic: boolean; signedIn: boo
           </h1>
           <p className="mt-1.5 text-[13px] text-gray">{items.length.toLocaleString("en-US")} saved</p>
         </div>
-        {signedIn ? <Privacy desktop={desktop} isPublic={isPublic} /> : null}
+        {signedIn ? (
+          <div className="flex flex-none gap-2">
+            <Apps desktop={desktop} />
+            <Privacy desktop={desktop} isPublic={isPublic} />
+          </div>
+        ) : null}
       </header>
       <nav className="flex gap-2 px-3 py-3 desk:px-6">
         <SearchField value={search} desktop={desktop} onChange={setSearch} />

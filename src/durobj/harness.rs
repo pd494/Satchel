@@ -169,7 +169,7 @@ impl Satchel {
                 Ok(ToolResult::Done("ok".to_string()))
             }
             ToolCall::Remind(remind) => self.remind(remind, message.id),
-            ToolCall::Search(search) => self.search(search, message.turn()).await,
+            ToolCall::Search(search) => self.search(search, Some(message.turn())).await,
             ToolCall::Delete { id, only } => {
                 Ok(match self.delete(*id, *only).await? {
                 Deletion::Deleted => ToolResult::Done(
