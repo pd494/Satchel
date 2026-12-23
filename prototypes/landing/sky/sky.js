@@ -1,0 +1,9 @@
+{const F=[
+["w c1","Save anything","Links, photos, videos, voice notes, PDFs, locations. A tapback means it’s saved.",[{me:1,link:["ramen","Menya Kou, late-night ramen","instagram.com"],tap:"👍"},{me:1,t:"for when dan visits"}]],
+["w c2","Find it in your own words","Half a memory is enough. Describe it the way you’d describe it to a friend.",[{me:1,t:"what was that noodle spot i wanted to take dan to"},{t:"Menya Kou! you saved it in october"},{link:["ramen","Menya Kou, late-night ramen","instagram.com"]}]],
+["c3","Get reminded","Once, every week, or the first of every month.",[{me:1,t:"remind me to call mom every sunday at 5"},{t:"got it, every sunday at 5:00 pm PT"},{st:"Sunday 5:00 PM"},{t:"hey! time to call mom 📞"}]],
+["c4","Say it out loud","Send a voice note. Satchel hears what’s in it, so you can ask later.",[{me:1,voice:"0:14",tap:"👍"},{st:"Thursday 8:12 AM"},{me:1,t:"what did the mechanic say again?"},{t:"front brake pads, about $280, before march"}]],
+["c5","Tell it once","It remembers what’s true about you, and how you like your replies.",[{me:1,t:"i’m vegetarian btw. and keep replies short",tap:"👍"},{me:1,t:"dinner spots i saved?"},{t:"1. Pico Taqueria\n2. Greenhouse"}]]];
+const g=document.getElementById("grid");for(const[c,h,d,ms]of F){const a=document.createElement("article");a.className="f "+c;a.innerHTML=`<div class="win"><header><img src="../assets/satchel-avatar.png" alt="">Satchel</header><div class="chat"></div></div><h3>${h}</h3><p class="d">${d}</p>`;const ch=a.querySelector(".chat");ch.style.whiteSpace="pre-line";ms.forEach(m=>ch.append(S.node(m)));g.append(a)}
+/* Reuse the link art as <symbol>s for the hero and page board. */
+for(const k of["ramen","apt","stretch"]){const t=S.node({link:[k,"",""]}).querySelector("svg");const G=document.createElementNS("http://www.w3.org/2000/svg","g");G.id=k;G.append(...t.childNodes);document.getElementById("defs").append(G)}}

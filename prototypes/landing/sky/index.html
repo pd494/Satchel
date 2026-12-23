@@ -1,0 +1,61 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="robots" content="noindex"><title>Satchel: Sky</title><link rel="icon" href="../assets/favicon.png"><link rel="stylesheet" href="../base.css"><style>
+nav{position:absolute;inset:0 0 auto;z-index:5;padding:20px 0}nav .wrap{display:flex;align-items:center;gap:28px}
+.logo{display:flex;align-items:center;gap:8px;font-weight:600;font-size:20px;letter-spacing:-.03em;margin-right:auto}.logo img{width:34px}
+nav a:not(.logo):not(.btn){font-size:15px;font-weight:500;color:#234}nav .btn{height:40px;font-size:15px;padding:0 16px}
+.hero{position:relative;overflow:hidden;text-align:center;padding:128px 0 0;background:
+radial-gradient(60% 26% at 12% 74%,#fff 0,#fff0 70%),radial-gradient(50% 22% at 88% 66%,#fff 0,#fff0 70%),radial-gradient(38% 14% at 78% 24%,#ffffffb0 0,#fff0 70%),radial-gradient(34% 12% at 16% 30%,#ffffff90 0,#fff0 70%),
+linear-gradient(#8fcbff 0,#bfe2ff 38%,#e6f4ff 68%,#fff 100%)}
+.pill{display:inline-flex;align-items:center;gap:8px;padding:6px 14px 6px 7px;border-radius:20px;background:#fffc;font-size:15px;font-weight:500}
+.hero h1{margin:22px auto 0;font-size:clamp(42px,6.4vw,80px);max-width:12.500em;line-height:1;letter-spacing:-.045em}
+.hero .sub{margin:22px auto 0;max-width:33em;font-size:clamp(17px,1.5vw,20px);color:#2c3d50}
+.hero .join{margin:30px auto 0}.fine{margin-top:14px;font-size:14px;color:#3d5268}
+.stage{position:relative;height:460px;margin-top:26px}
+.bag{position:absolute;left:50%;bottom:56px;width:min(330px,64vw);translate:-50% 0;z-index:2;filter:drop-shadow(0 26px 22px rgba(10,70,150,.22))}
+.it{position:absolute;z-index:1;text-align:left;animation:fl 7s ease-in-out infinite alternate;animation-delay:var(--d,0s)}
+.it>*{rotate:var(--r,0deg);box-shadow:0 12px 30px rgba(20,70,130,.16)}
+@keyframes fl{to{transform:translateY(-12px)}}
+.tile{background:#fff;border-radius:18px;overflow:hidden;width:190px;font:600 14px/18px var(--sf);color:#000}.tile p{padding:9px 12px 11px}.tile small{display:block;font-weight:400;font-size:12px;color:#6e6e73}
+.say{background:var(--blue);color:#fff;border-radius:20px;padding:10px 15px;font:400 16px/21px var(--sf);max-width:220px}
+.row{display:flex;gap:10px;align-items:center;padding:12px 16px 12px 12px;width:auto}.ic{width:36px;height:36px;border-radius:10px;display:grid;place-items:center;color:#fff;flex:none}
+section{padding:clamp(72px,9vw,128px) 0 0}.head{text-align:center;max-width:680px;margin:0 auto 44px}.head h2{font-size:clamp(34px,4.4vw,54px)}.head p{margin-top:16px;color:var(--soft);font-size:19px}
+.grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:18px}
+.f{grid-column:span 2;border-radius:28px;padding:14px 14px 26px;display:flex;flex-direction:column}.f.w{grid-column:span 3}
+.f h3{font-size:22px;margin:22px 12px 0}.f p.d{margin:8px 12px 0;color:#3d4350;font-size:16px}
+.win{background:#fff;border-radius:20px;padding:14px 18px 20px;height:372px;overflow:hidden;display:flex;flex-direction:column}
+.win header{display:flex;flex-direction:column;align-items:center;font:600 12px/1 var(--sf);gap:2px;padding-bottom:8px}.win header img{width:38px}
+.win .chat{margin-top:auto}
+.c1{background:#d4eaff}.c2{background:#dcf5dd}.c3{background:#ffe6c9}.c4{background:#ece3ff}.c5{background:#ffdde3}
+.page{background:var(--blue);color:#fff;margin-top:clamp(72px,9vw,128px);padding:clamp(56px,7vw,96px) 0 0;overflow:hidden}
+.page .wrap{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:56px;align-items:center}
+.page h2{font-size:clamp(34px,4.4vw,54px)}.page .wrap>div>p{margin-top:18px;font-size:19px;color:#e6f2ff}.page li{padding:14px 0;border-top:1px solid #ffffff4d;font-weight:500}.page ul{margin-top:28px}
+.board{background:#fff;color:#000;border-radius:24px 24px 0 0;padding:20px 20px 0;height:430px;overflow:hidden;font-family:var(--sf)}
+.board b.t{font:600 22px/1 var(--font);letter-spacing:-.03em}.cols{columns:3;column-gap:12px;margin-top:16px}.cols>*{break-inside:avoid;margin-bottom:12px;width:auto;background:#f2f2f4;border-radius:14px}.cols .say{background:var(--blue);max-width:none;font-size:14px;line-height:19px}.cols .rem{background:#fff;border:1.5px dashed #c9ccd4;padding:12px;font:600 13px/17px var(--sf)}.rem i{display:inline-block;margin-top:8px;padding:3px 8px;border-radius:9px;background:#e1f0ff;color:#0062c9;font-style:normal;font-size:12px}
+.end{text-align:center;padding-bottom:110px}.end img{width:210px;margin:0 auto 28px}.end h2{font-size:clamp(38px,5.4vw,68px)}.end .join{margin:30px auto 0;}
+footer{padding:26px 0 90px;border-top:1px solid var(--line);font-size:15px;color:var(--mute)}
+@media(max-width:900px){.f,.f.w{grid-column:span 6}.page .wrap{grid-template-columns:minmax(0,1fr)}nav a:not(.logo):not(.btn){display:none}.win{height:360px}}
+@media(max-width:700px){.hero{padding-top:104px}.stage{height:380px}.it.x{display:none}.it{scale:.8}.cols{columns:2}.i1{left:-24px!important}.i4{right:-30px!important}.i3{left:-6px!important}.i6{right:-16px!important}}
+</style></head><body>
+<nav><div class="wrap"><a class="logo" href="#"><img src="../assets/satchel-avatar.png" alt="">satchel</a><a href="#features">Features</a><a href="#page">Your page</a><a class="btn" href="#join">Join the waitlist</a></div></nav>
+<header class="hero"><div class="wrap">
+<span class="pill"><span class="im"><svg viewBox="0 0 24 24"><path d="M12 3C6.500 3 2 6.600 2 11.100c0 2.800 1.800 5.200 4.500 6.700-.2 1.200-.9 2.300-1.800 3.100 1.900-.1 3.700-.8 5-1.900.7.100 1.500.200 2.300.200 5.500 0 10-3.600 10-8.100S17.500 3 12 3Z"/></svg></span>Coming soon to iMessage</span>
+<h1>The contact that remembers everything.</h1>
+<p class="sub">Satchel lives in iMessage. Text it links, photos, files, and random thoughts. Ask for them back in your own words, or have it remind you.</p>
+<form class="join"><input type="email" required aria-label="Email address" placeholder="Email address" autocomplete="email"><button class="btn">Join the waitlist</button></form>
+<p class="fine">No app to download.</p></div>
+<div class="stage wrap" aria-hidden="true">
+<div class="it i1" style="left:3%;top:20px;--r:-7deg"><div class="tile"><svg viewBox="0 0 230 120"><use href="#ramen"/></svg><p>Menya Kou<small>instagram.com</small></p></div></div>
+<div class="it x" style="left:21%;top:200px;--r:5deg;--d:-3s"><div class="say">gate code is 4417</div></div>
+<div class="it i3" style="left:2%;top:270px;--r:3deg;--d:-5s"><div class="tile row"><span class="ic" style="background:#ff453a"><svg width="18" height="22" viewBox="0 0 24 28" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 2h10l6 6v18H4Z"/><path d="M14 2v6h6"/></svg></span><span>lease.pdf<small>PDF · 240 KB</small></span></div></div>
+<div class="it i4" style="right:3%;top:10px;--r:6deg;--d:-2s"><div class="tile"><svg viewBox="0 0 230 120"><use href="#apt"/></svg><p>2BR with balcony<small>maplecourtapts.com</small></p></div></div>
+<div class="it x" style="right:18%;top:180px;--r:-4deg;--d:-4s"><div class="tile row"><span class="ic" style="background:#ff9f0a"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.200" stroke-linecap="round"><path d="M6 10a6 6 0 0 1 12 0c0 6 2 7 2 7H4s2-1 2-7M10 21h4"/></svg></span><span>Call mom<small>Sunday, 5:00 PM</small></span></div></div>
+<div class="it i6" style="right:4%;top:280px;--r:-3deg;--d:-6s"><div class="say">mia likes peonies, not roses</div></div>
+<img class="bag" src="../assets/bag.png" alt="" width="669" height="629"></div></header>
+<main>
+<section id="features"><div class="wrap"><div class="head"><h2>If you can text it, Satchel can keep it.</h2><p>Everything happens in one thread, right next to your group chats.</p></div>
+<div class="grid" id="grid"></div></div></section>
+<div class="page" id="page"><div class="wrap"><div style="padding-bottom:clamp(20px,5vw,80px)"><h2>All of it, on one page.</h2><p>Text “send me my page” and get a link to everything you’ve saved.</p><ul><li>Search it, or filter by type and date</li><li>Private unless you make it public</li><li>Delete anything with a text</li></ul></div>
+<div class="board" aria-hidden="true"><b class="t">Your satchel</b><div class="cols"><div class="tile"><svg viewBox="0 0 230 120"><use href="#ramen"/></svg><p>Menya Kou<small>Oct 2</small></p></div><div class="say">gate code is 4417</div><div class="rem">Call mom<br><i>Sun, 5:00 PM</i></div><div class="tile"><svg viewBox="0 0 230 120"><use href="#apt"/></svg><p>2BR with balcony<small>maplecourtapts.com</small></p></div><div class="say">mia likes peonies, not roses</div><div class="tile"><p>lease.pdf<small>PDF · 240 KB</small></p></div><div class="tile"><svg viewBox="0 0 230 120"><use href="#stretch"/></svg><p>Hip flexor routine<small>youtube.com</small></p></div><div class="rem">Renew passport<br><i>Mar 1, 9:00 AM</i></div><div class="say">book from jess: the overstory</div></div></div></div></div>
+<section class="end" id="join"><div class="wrap"><img src="../assets/bag.png" alt="" width="669" height="629"><h2>Stop texting yourself.</h2><form class="join"><input type="email" required aria-label="Email address" placeholder="Email address" autocomplete="email"><button class="btn">Join the waitlist</button></form></div></section></main>
+<footer><div class="wrap">© 2026 TextSatchel · <a href="mailto:prasanth@textsatchel.com">prasanth@textsatchel.com</a></div></footer>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs id="defs"></defs></svg>
+<script src="../base.js"></script><script src="sky.js"></script></body></html>
