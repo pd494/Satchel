@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#ffffff" />
+    <meta name="robots" content="noindex" />
+    <title>Satchel</title>
+    <link rel="icon" href="avatar.png" />
+  <style>@font-face{font-family:General Sans;src:url(../../assets/gs-600.woff2);font-weight:600}@font-face{font-family:General Sans;src:url(../../assets/gs-700.woff2);font-weight:700}main>.overflow-y-auto{overscroll-behavior:auto!important;overflow:hidden!important}</style>
+<script>
+// Landing demo: the real page app with sample saves in place of the server.
+(()=>{let sock,isPublic=false;const D=86400,now=()=>Math.floor(Date.now()/1000),row=(id,media,content,title,x)=>({id,media,content,title:title??null,context:null,description:null,created_at:now(),due_at:null,image_ratio:null,...x});
+const at=(d,h)=>{const t=new Date();t.setDate(t.getDate()+d);t.setHours(h,0,0,0);return Math.floor(t/1000)};
+const start=()=>[row(2,"link","https://maplecourtapts.com/2br","2BR with balcony",{image_ratio:1.91,created_at:now()-7200}),row(10,"note","mia likes peonies, not roses",null,{created_at:now()-D}),row(3,"link","https://youtube.com/watch","10 min hip flexor routine",{image_ratio:1.91,created_at:now()-2*D}),row(11,"location","37.7596,-122.4269","Dolores Park",{created_at:now()-2*D}),row(12,"file","https://x.test/lease.pdf",null,{created_at:now()-3*D}),row(13,"contact","jess.vcf","Jess Park",{created_at:now()-3*D}),row(14,"note","book from jess: the overstory",null,{created_at:now()-4*D}),row(15,"note","renew passport",null,{created_at:now()-5*D,due_at:at(68,9)})];
+let items=start();const send=m=>sock?.onmessage?.({data:JSON.stringify(m)});
+window.WebSocket=class{constructor(){sock=this;setTimeout(()=>send({items}),0)}close(){}};
+const real=window.fetch;window.fetch=(u,o)=>{const p=String(u),j=x=>Promise.resolve(new Response(JSON.stringify(x)));
+if(p==="/api/page")return j({public:isPublic,signed_in:true});if(p==="/api/visibility"){isPublic=JSON.parse(o.body).public;return j({public:isPublic})}
+if(p==="/api/delete"){const {id}=JSON.parse(o.body);setTimeout(()=>satchel.remove(id),0);return j({deletion:"deleted"})}return real(u,o)};
+window.satchel={row,at,has:id=>items.some(i=>i.id===id),remove(id){items=items.filter(i=>i.id!==id);send({removed:id})},push(r){if(this.has(r.id))this.remove(r.id);items=[r,...items];send({item:r})},reset(){items=start();send({items})}};
+addEventListener("keydown",e=>{if(/^Arrow(Left|Right)$/.test(e.key)&&!e.target.closest("input,[role=dialog],[role=menu]"))parent.document.body.dispatchEvent(new KeyboardEvent("keydown",{key:e.key,bubbles:true}))})})()</script>
+  <script type="module" crossorigin src="./assets/index-DFpKhoOm.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-CA8yZW-d.css">
+</head>
+  <body>
+    <div id="root"></div>
+  </body>
+</html>

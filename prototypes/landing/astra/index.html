@@ -1,0 +1,105 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="robots" content="noindex"><title>Satchel — A memory you can text</title><link rel="icon" href="../assets/favicon.png"><link rel="stylesheet" href="../base.css"><style>
+.ph{position:relative;width:350px;aspect-ratio:1406/2822;margin-inline:auto}.ph>img{position:absolute;inset:0;width:100%;height:100%!important;z-index:2;pointer-events:none}
+.sc{position:absolute;left:7.112%;top:3.544%;width:85.775%;height:92.913%;border-radius:15.400%/7.100%;background:#fff;color:#000;overflow:hidden;display:flex;flex-direction:column;font-family:var(--sf)}
+.sc .hd{padding:44px 0 6px;display:flex;flex-direction:column;align-items:center;font-size:12px;font-weight:600;line-height:1.2;z-index:1;background:#fff}.sc .hd img{width:46px}
+.cmp{margin:0 14px 26px;height:36px;border-radius:18px;border:1px solid #d5d5da;color:#77777d;font-size:14px;display:flex;align-items:center;padding:0 13px}
+nav,.brand,.badge,.flow,.bar,.tools{display:flex;align-items:center}
+nav,main{width:min(1200px,100%);margin:auto}
+nav{height:72px;gap:28px;font-size:15px;padding:0 18px}
+.brand{margin-right:auto;gap:8px;font-size:21px;font-weight:600;letter-spacing:-.04em}
+.brand img,.bar img{width:34px}
+nav .btn{height:39px;font-size:15px;padding:0 16px}
+main{border-inline:1px solid var(--line)}
+header{position:relative;z-index:1;text-align:center;padding:30px 16px 0}
+.badge{justify-content:center;gap:8px;font-size:15px;font-weight:500}
+h1{font-size:clamp(44px,6vw,80px);letter-spacing:-.055em;margin:18px 0 15px}
+header p,section>p{color:var(--soft);font-size:19px;max-width:570px;margin:auto}
+.join{margin:26px auto 0}
+.demo{overflow:hidden;position:relative;background:linear-gradient(white,#eaf6ff 34%,#c2e2ff);padding:16px 0 30px;text-align:center;isolation:isolate}
+.demo:before,.demo:after{content:"";position:absolute;left:50%;top:65%;width:83%;aspect-ratio:1;border-radius:50%;border:1px solid #8fc3ee50;transform:translate(-50%,-50%);z-index:-1}
+.demo:after{width:61%}
+.flow{margin:auto;width:max-content;text-align:left}
+.ph{width:304px;filter:drop-shadow(0 16px 16px #22538b24)}
+.sc .hd img{width:56px}
+.sc .hd{padding-top:36px;font-size:14px}
+#thread{flex:1;padding:0 15px;justify-content:center}
+#thread .card{width:188px}
+#thread .m:last-child{margin-top:22px}
+.cmp{justify-content:space-between}
+.cmp span{background:var(--blue);border-radius:50%;color:white;font-size:20px;width:26px;text-align:center;margin-right:-9px}
+.arrow{width:90px;display:grid;place-items:center;color:var(--blue)}
+.arrow svg{width:48px;background:white;padding:11px;border-radius:50%;box-shadow:0 4px 18px #2465a328}
+.page{width:706px;height:520px;background:white;border-radius:23px;box-shadow:0 18px 45px #22538b25,0 0 0 1px #1934530c;overflow:auto;padding:20px;font:13px/1.35 var(--sf);color:#1d1d1f}
+.bar{gap:10px}
+.bar strong{font-size:24px;letter-spacing:-1px}
+.page small{display:block;color:#85858c;font-size:12px;margin-top:2px}
+.bar button,.tools>*{background:#eeeef0;border:none;border-radius:8px;padding:8px 12px;font:600 13px var(--sf)}
+.bar button{margin-left:auto;display:flex;gap:6px;align-items:center}
+.tools{gap:8px;margin:14px 0}
+.tools input{width:360px;font-weight:400}
+#cards{display:flex;align-items:flex-start;gap:12px}
+.column{flex:1}
+.tile{margin-bottom:12px;border-radius:15px;overflow:hidden;background:#f2f2f4}
+.tile div{padding:11px;font-weight:600}
+.tile small{font-weight:400}
+.note{background:white}
+.note .m{margin:0;align-items:start}
+.note .b{max-width:95%}
+.note small{margin-left:5px}
+.reminder{border:1px dashed #ccc;background:white}
+.reminder span{display:inline-block;background:#e6f2ff;color:#007aff;border-radius:9px;padding:4px 8px;margin:6px 0 0 20px;font-size:11px}
+.map{aspect-ratio:1.6;background:linear-gradient(115deg,transparent 46%,white 46% 50%,transparent 50%),linear-gradient(20deg,transparent 56%,white 56% 59%,transparent 59%),linear-gradient(-20deg,#e4eee1 64%,#fff4c4 64% 68%,#e4eee1 68%);display:grid;place-items:center}
+.map:after{content:"";width:25px;height:25px;border:3px solid white;border-radius:50%;background:var(--blue);box-shadow:0 2px 6px #0003}
+.play{display:block;background:var(--blue);color:white;border-radius:50%;width:28px;text-align:center;line-height:28px;margin-bottom:6px}
+#replay{margin-top:14px;font-size:15px;font-weight:500;padding:8px 16px;background:#ffffffbb;border-radius:30px}
+@keyframes card-rise{from{opacity:0;transform:translateY(10px) scale(.98)}}
+.rise,.tap{animation:card-rise 300ms var(--out)}
+section,footer{padding:86px 6%;border-top:1px solid var(--line)}
+h2{font-size:clamp(36px,4vw,52px);letter-spacing:-.045em;margin-bottom:14px}
+section>p{margin:0}
+#features{display:grid;grid-template-columns:repeat(3,1fr);gap:42px 20px;margin-top:40px}
+article .chat{height:330px;background:var(--tone);--bg:var(--tone);border-radius:22px;padding:20px;justify-content:end;white-space:pre-line;overflow:hidden}
+article .b,article .tap,article .card.b{--bc:white;background:var(--bc)}
+article .me .b:not(.card){--bc:var(--blue)}
+article .card.b{width:190px}
+h3{margin:18px 0 7px;font-size:20px}
+article p{color:var(--soft);font-size:16px}
+footer{text-align:center;background:linear-gradient(white,#e2f3ff);padding-bottom:115px}
+footer img{width:106px;margin:0 auto 24px}
+@media(max-width:950px){#features{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:700px){
+nav>a:not(.brand,.btn){display:none}
+nav{height:62px;gap:6px}
+header{padding-top:32px}
+h1{font-size:12vw}
+header p,section>p{font-size:16px}
+.demo{padding:26px 0 20px}
+.page{width:390px;height:596px;padding:12px}
+.arrow{width:60px}
+#cards{gap:8px}
+.tile{margin-bottom:8px}
+.tools input{font-size:16px}
+#features{grid-template-columns:1fr}
+section{padding-block:54px}
+}
+@media(prefers-reduced-motion:reduce){#replay{display:none}}
+</style></head><body>
+<nav><a href="#" class="brand"><img src="../assets/bag.png" alt="">satchel</a><a href="#demo">How it works</a><a href="#examples">Features</a><a class="btn" href="#join">Join the waitlist</a></nav>
+<main><header>
+<div class="badge"><span class="im"><svg viewBox="0 0 24 24"><path d="M12 3C6.500 3 2 6.600 2 11.100c0 2.800 1.800 5.200 4.500 6.700-.2 1.200-.9 2.300-1.800 3.100 1.900-.1 3.700-.8 5-1.900.7.100 1.500.200 2.300.200 5.500 0 10-3.600 10-8.100S17.500 3 12 3Z"/></svg></span>Coming soon to iMessage</div>
+<h1>A memory you can text.</h1>
+<p>Text Satchel a link, a thought, or a voice note. It lands on your private page instantly. Ask for it later in iMessage.</p>
+<form class="join"><input type="email" required placeholder="Email address" aria-label="Email address"><button class="btn">Join the waitlist</button></form>
+</header>
+<div class="demo" id="demo">
+<div class="flow">
+<div class="ph"><div class="sc"><div class="hd"><img src="../assets/satchel-avatar.png" alt="">Satchel</div><div class="chat" id="thread"></div><div class="cmp">iMessage <span>↑</span></div></div><img src="../assets/iphone-17-pro-silver.png" alt=""></div>
+<div class="arrow"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 12h17m-7-7 7 7-7 7"/></svg></div>
+<div class="page">
+<div class="bar"><img src="../assets/bag.png" alt=""><div><strong>sam's satchel</strong><small id="count" aria-live="polite"></small></div><button id="privacy"><svg width="14" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"><rect x="2" y="7" width="12" height="8" rx="2"/><path d="M5 7V4a3 3 0 0 1 6 0v3"/></svg>Private</button></div>
+<div class="tools"><input type="search" placeholder="Search your satchel" aria-label="Search your satchel"><select aria-label="Filter saves"><option>All</option></select></div>
+<div id="cards"></div></div></div>
+<button id="replay">↻ &nbsp; Replay save</button></div>
+<section id="examples"><h2>One thread for all of it.</h2><p>Satchel is a contact in Messages. No app to download.</p><div id="features"></div></section>
+<footer id="join"><img src="../assets/bag.png" alt=""><h2>Coming soon to iMessage.</h2></footer></main>
+<script src="../base.js"></script><script src="astra.js"></script></body></html>
