@@ -14,7 +14,7 @@ export default {
     }
     const cookie = /(?:^|; )k=([^;]+)/.exec(request.headers.get("Cookie") ?? "")?.[1] ?? "";
     if (!env.KEY || !(await same(cookie, env.KEY))) return new Response("Not found", { status: 404, headers: safe });
-    if (url.pathname === "/") return new Response(null, { status: 302, headers: { ...safe, Location: "/live/" } });
+    if (url.pathname === "/") return new Response(null, { status: 302, headers: { ...safe, Location: "/final/" } });
     const res = await env.ASSETS.fetch(request);
     const out = new Response(res.body, res);
     for (const [k, v] of Object.entries(safe)) out.headers.set(k, v);

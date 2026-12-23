@@ -1,5 +1,5 @@
 /* Prototype switcher. Left and right arrow keys flip between directions. */
-window.PROTOS=[["live","Live"],["astra","Astra"],["clean","Clean"],["sky","Sky"],["phone","Phone"]];
+window.PROTOS=[["final","Final"],["astra","Astra original"]];
 {const here=location.pathname.split("/").filter(Boolean).filter(x=>x!=="index.html").pop(),i=PROTOS.findIndex(p=>p[0]===here),go=d=>location.href=`../${PROTOS[(i+d+PROTOS.length)%PROTOS.length][0]}/`;
 const s=document.createElement("div");s.className="sw";s.innerHTML=`<button aria-label="Previous prototype">←</button><span>${i+1}/${PROTOS.length} ${PROTOS[i]?.[1]}</span><button aria-label="Next prototype">→</button>`;
 s.firstChild.onclick=()=>go(-1);s.lastChild.onclick=()=>go(1);document.body.append(s);
