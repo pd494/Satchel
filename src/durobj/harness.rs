@@ -250,10 +250,7 @@ impl Satchel {
     /// Whether the user saved `content`, and not a connected app.
     fn user_saved(&self, content: &str) -> Result<bool> {
         let select_query = "SELECT 1 FROM saved WHERE content = ? AND message_id != ? LIMIT 1";
-        let found: Vec<serde_json::Value> = self
-            .sql
-            .exec(select_query, Some(vec![content.into(), APP_SAVE_ID.into()]))?
-            .to_array()?;
+        let found = self.rows(select_query, vec![content.into(), APP_SAVE_ID.into()])?;
         Ok(!found.is_empty())
     }
 

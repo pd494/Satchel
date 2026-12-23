@@ -327,12 +327,8 @@ impl Token {
 
 // --- app_codes and apps --------------------------------------------------------------------------
 
-// `app_codes`: the hash of each one-time code that an app swaps for its tokens.
-// +-----------+-----------+----------------+-----------+------------+
-// | code_hash | client_id | redirect_uri   | challenge | expires_at |
-// +-----------+-----------+----------------+-----------+------------+
-// | "9f86d08" | "eyJjbG…" | "https://gro…" | "E9Melh…" | 1761600300 |
-// +-----------+-----------+----------------+-----------+------------+
+// `app_codes`: the hash of each one-time code that an app swaps for its tokens, with what the app
+// must send again to use it.
 pub const CREATE_APP_CODES: &str = r#"
 CREATE TABLE IF NOT EXISTS app_codes (
     code_hash    TEXT PRIMARY KEY,
@@ -343,21 +339,10 @@ CREATE TABLE IF NOT EXISTS app_codes (
 ) STRICT;
 "#;
 
-#[derive(Deserialize)]
-pub struct AppCode {
-    pub client_id: String,
-    pub redirect_uri: String,
-    pub challenge: String,
-}
-
 // `apps`: each app the user connected, with the hashes of its tokens. `place` is where the app
 // took the user back to. The app picks its own `name`. `seed` makes the next tokens from a refresh
-// token, so an app that repeats a refresh gets the same ones.
-// +----+-----------+--------+------------+----------+-------------+--------------+-----------+--------------+--------------+
-// | id | client_id | name   | place      | seed     | access_hash | refresh_hash | used_hash | connected_at | refreshed_at |
-// +----+-----------+--------+------------+----------+-------------+--------------+-----------+--------------+--------------+
-// | 1  | "eyJjbG…" | "Grok" | "grok.com" | "k3Jf9…" | "9f86d08…"  | "60303ae…"   | NULL      | 1761600000   | 1761600000   |
-// +----+-----------+--------+------------+----------+-------------+--------------+-----------+--------------+--------------+
+// token, so an app that repeats a refresh gets the same ones. `used_hash` is the refresh token
+// before this one.
 pub const CREATE_APPS: &str = r#"
 CREATE TABLE IF NOT EXISTS apps (
     id           INTEGER PRIMARY KEY,
@@ -372,20 +357,6 @@ CREATE TABLE IF NOT EXISTS apps (
     refreshed_at INTEGER NOT NULL DEFAULT (unixepoch())
 ) STRICT;
 "#;
-
-#[derive(Deserialize)]
-pub struct Refreshing {
-    pub id: i64,
-    pub seed: String,
-}
-
-#[derive(Deserialize, Serialize)]
-pub struct ConnectedApp {
-    pub id: i64,
-    pub name: String,
-    pub place: String,
-    pub connected_at: i64,
-}
 
 // --- summary -------------------------------------------------------------------------------------
 

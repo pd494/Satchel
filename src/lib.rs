@@ -1,7 +1,6 @@
 mod agent;
 mod durobj;
 mod linq;
-mod mcp;
 mod media;
 mod oauth;
 mod tools;
@@ -10,13 +9,11 @@ mod usernames;
 use durobj::Satchel;
 use futures_util::StreamExt;
 use linq::{LinqRequestOutcome, LinqWebhook};
-use oauth::{Client, Metadata};
 use serde::Deserialize;
-use serde_json::json;
 use subtle::ConstantTimeEq;
 use usernames::{Usernames, RESERVED_SUBDOMAINS};
 use worker::{
-    event, Context, Env, Error, Headers, Method, Request, RequestInit, Response, Result, Stub, Url,
+    event, Context, Env, Error, Headers, Method, Request, RequestInit, Response, Result, Url,
 };
 
 const PAGE_SUFFIX: &str = ".textsatchel.com";
@@ -29,6 +26,8 @@ const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; \
     form-action 'self'";
 const MAX_BODY_BYTES: usize = 8_192;
 const MAX_MCP_BYTES: usize = 65_536;
+/// The headers that repeat the version, method, and tool name of an MCP request.
+const MCP_HEADERS: [&str; 3] = ["mcp-protocol-version", "mcp-method", "mcp-name"];
 
 struct Api;
 
@@ -40,10 +39,8 @@ struct StagingLink {
 
 /// What follows the username in a page's host. Staging sets its own.
 fn page_suffix(env: &Env) -> String {
-    match env.var("PAGE_SUFFIX") {
-        Ok(suffix) => suffix.to_string(),
-        Err(_) => PAGE_SUFFIX.to_string(),
-    }
+    let suffix = env.var("PAGE_SUFFIX").map(|suffix| suffix.to_string());
+    suffix.unwrap_or(PAGE_SUFFIX.to_string())
 }
 
 #[event(fetch)]
@@ -57,10 +54,9 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     if let Some(name) = name {
         let path = req.path();
         return match path.as_str() {
-            "/mcp" => Api::mcp(req, &env, name).await,
-            "/oauth/register" | "/oauth/token" => Api::oauth(req, &env, name).await,
             _ if path.starts_with("/.well-known/") => Api::well_known(req, &env, name).await,
-            _ if path.starts_with("/api/") => Api::page_api(req, &env, name).await,
+            "/mcp" | "/oauth/register" | "/oauth/token" => Api::satchel_api(req, &env, name).await,
+            _ if path.starts_with("/api/") => Api::satchel_api(req, &env, name).await,
             _ => Api::page_files(req, &env).await,
         };
     }
@@ -91,7 +87,14 @@ impl Api {
         if let Some(swiped_on) = &message.swiped_on {
             headers.set(SWIPED_ON_HEADER, swiped_on)?;
         }
-        let mut response = Self::post(&stub, "https://do/", headers, message.text).await?;
+        let request = Request::new_with_init(
+            "https://do/",
+            RequestInit::new()
+                .with_method(Method::Post)
+                .with_body(Some(message.text.as_str().into()))
+                .with_headers(headers),
+        )?;
+        let mut response = stub.fetch_with_request(request).await?;
         match response.status_code() {
             200..=299 => Response::ok("ok"),
             status => {
@@ -119,11 +122,34 @@ impl Api {
         Ok(file.with_headers(headers))
     }
 
-    async fn page_api(mut req: Request, env: &Env, name: &str) -> Result<Response> {
-        let url = req.url()?;
+    /// The documents that tell an app how to ask the user for access. Any other path is a 404,
+    /// not the page: apps look for several documents here and stop at one that is not JSON.
+    async fn well_known(req: Request, env: &Env, name: &str) -> Result<Response> {
+        let origin = req.url()?.origin().ascii_serialization();
+        match oauth::metadata(&req.path(), &origin).filter(|_| req.method() == Method::Get) {
+            Some(document) if Usernames::user_do_id(env, name).await?.is_some() => {
+                Response::from_json(&document)
+            }
+            _ => Response::error("not found", 404),
+        }
+    }
 
-        if req.method() == Method::Post || url.path() == "/api/items" {
-            if Self::too_many(&req, env, name).await? {
+    /// Sends a request from the page, or from an app, to the user's satchel.
+    async fn satchel_api(mut req: Request, env: &Env, name: &str) -> Result<Response> {
+        let url = req.url()?;
+        let path = url.path().to_string();
+        let (mcp, from_app) = (path == "/mcp", !path.starts_with("/api/"));
+        if path.starts_with("/oauth/") && req.method() != Method::Post {
+            return Response::error("method not allowed", 405);
+        }
+
+        if req.method() == Method::Post || path == "/api/items" || mcp {
+            let ip = req.headers().get("cf-connecting-ip")?.unwrap_or_default();
+            let limit = env
+                .rate_limiter("PAGE_LIMIT")?
+                .limit(format!("{ip} {name}"))
+                .await?;
+            if !limit.success {
                 return Response::error("too many requests", 429);
             }
             let origin = req.headers().get("origin")?;
@@ -132,124 +158,59 @@ impl Api {
                 Some(origin_url) => origin_url.host_str() == url.host_str(),
                 None => false,
             };
-            if !from_page {
+            if !from_page && !from_app {
                 return Response::error("forbidden", 403);
             }
         }
 
-        let Some(stub) = Self::satchel(env, name).await? else {
+        let Some(user_do_id) = Usernames::user_do_id(env, name).await? else {
             return Response::error("No satchel here.", 404);
         };
+
+        // An app with no token gets the answer that tells it where to start.
+        if mcp && req.headers().get("authorization")?.is_none() {
+            return oauth::ask_to_connect(&url.origin().ascii_serialization());
+        }
 
         let headers = Headers::new();
-        if let Some(cookie) = req.headers().get("cookie")? {
-            headers.set("cookie", &cookie)?;
-        }
-        if let Some(upgrade) = req.headers().get("upgrade")? {
-            headers.set("upgrade", &upgrade)?;
-        }
-        let mut init = RequestInit::new();
-        init.with_method(req.method()).with_headers(headers);
-        if req.method() == Method::Post {
-            let Some(body) = Self::body(&mut req, MAX_BODY_BYTES).await? else {
-                return Response::error("payload too large", 413);
-            };
-            init.with_body(Some(body.into()));
-        }
-
-        let request = Request::new_with_init(url.as_str(), &init)?;
-        stub.fetch_with_request(request).await
-    }
-
-    // --- Connected apps --------------------------------------------------------------------------
-
-    /// The documents that tell an app how to ask the user for access. Any other path is a 404,
-    /// not the page: apps look for several documents here and stop at one that is not JSON.
-    async fn well_known(req: Request, env: &Env, name: &str) -> Result<Response> {
-        let origin = req.url()?.origin().ascii_serialization();
-        let document = match req.path().as_str() {
-            "/.well-known/oauth-protected-resource"
-            | "/.well-known/oauth-protected-resource/mcp" => Metadata::resource(&origin),
-            "/.well-known/oauth-authorization-server" => Metadata::server(&origin),
-            _ => return Response::error("not found", 404),
-        };
-        if req.method() != Method::Get || Usernames::user_do_id(env, name).await?.is_none() {
-            return Response::error("not found", 404);
-        }
-        Response::from_json(&document)
-    }
-
-    async fn oauth(mut req: Request, env: &Env, name: &str) -> Result<Response> {
-        if req.method() != Method::Post {
-            return Response::error("method not allowed", 405);
-        }
-        if Self::too_many(&req, env, name).await? {
-            return Response::error("too many requests", 429);
-        }
-        let Some(stub) = Self::satchel(env, name).await? else {
-            return Response::error("No satchel here.", 404);
-        };
-        let Some(body) = Self::body(&mut req, MAX_BODY_BYTES).await? else {
-            return Response::error("payload too large", 413);
-        };
-        if req.path() == "/oauth/register" {
-            return Ok(match Client::register(&body) {
-                Ok(client) => Response::from_json(&client)?.with_status(201),
-                Err(error) => {
-                    let error =
-                        json!({ "error": "invalid_client_metadata", "error_description": error });
-                    Response::from_json(&error)?.with_status(400)
-                }
-            });
-        }
-        Self::post(&stub, req.url()?.as_str(), Headers::new(), body).await
-    }
-
-    async fn mcp(mut req: Request, env: &Env, name: &str) -> Result<Response> {
-        if Self::too_many(&req, env, name).await? {
-            return Response::error("too many requests", 429);
-        }
-        let Some(stub) = Self::satchel(env, name).await? else {
-            return Response::error("No satchel here.", 404);
-        };
-
-        let origin = req.url()?.origin().ascii_serialization();
-        let Some(authorization) = req.headers().get("authorization")? else {
-            return Self::ask_to_connect(&origin);
-        };
-        if req.method() != Method::Post {
-            let mut response = Response::error("method not allowed", 405)?;
-            response.headers_mut().set("allow", "POST")?;
-            return Ok(response);
-        }
-        let headers = Headers::new();
-        headers.set("authorization", &authorization)?;
-        for header in mcp::HEADERS {
+        let other_headers = ["cookie", "upgrade", "authorization"];
+        for header in other_headers.iter().chain(&MCP_HEADERS) {
             if let Some(value) = req.headers().get(header)? {
                 headers.set(header, &value)?;
             }
         }
-        let Some(body) = Self::body(&mut req, MAX_MCP_BYTES).await? else {
-            return Response::error("payload too large", 413);
-        };
-        let response = Self::post(&stub, req.url()?.as_str(), headers, body).await?;
-        if response.status_code() == 401 {
-            return Self::ask_to_connect(&origin);
+        let mut init = RequestInit::new();
+        init.with_method(req.method()).with_headers(headers);
+        if req.method() == Method::Post {
+            // Stops reading the body when it is too large.
+            let max = if mcp { MAX_MCP_BYTES } else { MAX_BODY_BYTES };
+            let mut body = Vec::new();
+            if let Ok(mut stream) = req.stream() {
+                while let Some(chunk) = stream.next().await {
+                    body.extend(chunk?);
+                    if body.len() > max {
+                        return Response::error("payload too large", 413);
+                    }
+                }
+            }
+            let body = String::from_utf8_lossy(&body);
+            // Registering an app stores nothing, so it needs no Durable Object.
+            if path == "/oauth/register" {
+                return oauth::register(&body);
+            }
+            init.with_body(Some(body.as_ref().into()));
         }
-        Ok(response)
+
+        let stub = env
+            .durable_object(Satchel::BINDING)?
+            .id_from_string(&user_do_id)?
+            .get_stub()?;
+        let request = Request::new_with_init(url.as_str(), &init)?;
+        stub.fetch_with_request(request).await
     }
 
-    fn ask_to_connect(origin: &str) -> Result<Response> {
-        let mut response = Response::error("connect this app first", 401)?;
-        let challenge = Metadata::challenge(origin);
-        response.headers_mut().set("www-authenticate", &challenge)?;
-        Ok(response)
-    }
-
-    // --- Staging ---------------------------------------------------------------------------------
-
-    /// Opens the satchel of the username in the link, and makes it if it is new. Production has no
-    /// `STAGING_KEY`, so this is a 404 there.
+    /// Opens the satchel of the username in the link, and makes it if it is new. Staging has no
+    /// phone number to text. Production has no `STAGING_KEY`, so this is a 404 there.
     async fn staging_sign_in(req: Request, env: &Env) -> Result<Response> {
         let Ok(key) = env.secret("STAGING_KEY") else {
             return Response::error("not found", 404);
@@ -261,55 +222,14 @@ impl Api {
         let Some(name) = Usernames::parse(&link.name) else {
             return Response::error("bad name", 400);
         };
-        let stub = env
-            .durable_object(Satchel::BINDING)?
-            .get_by_name(&format!("staging {name}"))?;
-        let url = "https://do/staging/sign-in";
-        let mut response = Self::post(&stub, url, Headers::new(), name).await?;
-        if response.status_code() != 200 {
-            return Ok(response);
-        }
-        Response::redirect(Url::parse(&response.text().await?)?)
-    }
-
-    // --- Requests --------------------------------------------------------------------------------
-
-    /// The Durable Object of the user with this username.
-    async fn satchel(env: &Env, name: &str) -> Result<Option<Stub>> {
-        let Some(user_do_id) = Usernames::user_do_id(env, name).await? else {
-            return Ok(None);
-        };
         let namespace = env.durable_object(Satchel::BINDING)?;
-        Ok(Some(namespace.id_from_string(&user_do_id)?.get_stub()?))
-    }
-
-    async fn post(stub: &Stub, url: &str, headers: Headers, body: String) -> Result<Response> {
-        let mut init = RequestInit::new();
-        init.with_method(Method::Post)
-            .with_headers(headers)
-            .with_body(Some(body.into()));
-        let request = Request::new_with_init(url, &init)?;
-        stub.fetch_with_request(request).await
-    }
-
-    async fn too_many(req: &Request, env: &Env, name: &str) -> Result<bool> {
-        let ip = req.headers().get("cf-connecting-ip")?.unwrap_or_default();
-        let key = format!("{ip} {name}");
-        Ok(!env.rate_limiter("PAGE_LIMIT")?.limit(key).await?.success)
-    }
-
-    /// The request body, or `None` when it is over `max` bytes. It stops reading there.
-    async fn body(req: &mut Request, max: usize) -> Result<Option<String>> {
-        let Ok(mut stream) = req.stream() else {
-            return Ok(Some(String::new()));
-        };
-        let mut bytes = Vec::new();
-        while let Some(chunk) = stream.next().await {
-            bytes.extend(chunk?);
-            if bytes.len() > max {
-                return Ok(None);
-            }
+        let id = namespace.id_from_name(&format!("staging {name}"))?;
+        let claimed = Usernames::username(env, &id.to_string(), Some(&name)).await?;
+        if claimed.as_ref() != Some(&name) {
+            return Response::error("that username is taken", 409);
         }
-        Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+        let url = format!("https://do/staging/sign-in?{name}");
+        let link = id.get_stub()?.fetch_with_str(&url).await?.text().await?;
+        Response::redirect(Url::parse(&link)?)
     }
 }

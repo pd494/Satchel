@@ -1,11 +1,9 @@
 import { useMutation } from "@tanstack/react-query"
-import { Check, Globe, Lock } from "lucide-react"
+import { Check, Globe, Link, Lock } from "lucide-react"
 import { useState } from "react"
 import { toast } from "sonner"
 
-import { CopyRow } from "@/components/Sheet/CopyRow"
 import { Sheet } from "@/components/Sheet/Sheet"
-import { GROUP_CLASS, HEADER_BUTTON_CLASS, HEADING_CLASS, NOTE_CLASS } from "@/components/Sheet/styles"
 import { Page } from "@/model/page"
 import { Queries } from "@/model/queries"
 
@@ -13,6 +11,9 @@ const CHOICES = [
   { isPublic: false, name: "Private", note: "Only you, with a sign-in link" },
   { isPublic: true, name: "Public", note: "Anyone with the link" },
 ] as const
+
+export const GROUP_CLASS = "overflow-hidden rounded-[13px] bg-white"
+export const HEADING_CLASS = "mx-4 mt-5 mb-[7px] text-[11.5px] tracking-[.04em] text-gray uppercase"
 
 export function Privacy({ desktop, isPublic }: { desktop: boolean; isPublic: boolean }) {
   const [open, setOpen] = useState(false)
@@ -28,10 +29,17 @@ export function Privacy({ desktop, isPublic }: { desktop: boolean; isPublic: boo
     })
   }
 
+  function copyLink() {
+    navigator.clipboard.writeText(location.origin).then(
+      () => toast("Link copied"),
+      () => toast("Could not copy the link"),
+    )
+  }
+
   return (
     <>
       <button
-        className={HEADER_BUTTON_CLASS}
+        className="flex h-8 items-center gap-1.5 rounded-lg bg-[rgba(118,118,128,.12)] px-3 text-[13px] font-semibold transition-transform duration-150 ease-soft active:scale-[.97]"
         onClick={() => setOpen(true)}
       >
         {isPublic ? <Globe size={14} aria-hidden /> : <Lock size={13} aria-hidden />}
@@ -55,9 +63,15 @@ export function Privacy({ desktop, isPublic }: { desktop: boolean; isPublic: boo
             </button>
           ))}
         </div>
-        <p className={NOTE_CLASS}>Visitors can look, but they cannot change anything.</p>
+        <p className="mx-4 mt-[7px] text-[12px] text-gray">Visitors can look, but they cannot change anything.</p>
         <h3 className={HEADING_CLASS}>Your link</h3>
-        <CopyRow text={Page.LINK} value={location.origin} />
+        <div className={`${GROUP_CLASS} flex h-11 items-center gap-[11px] px-[13px] text-[15px]`}>
+          <Link size={17} className="flex-none text-gray" aria-hidden />
+          <span className="min-w-0 flex-1 truncate">{Page.LINK}</span>
+          <button className="rounded-[13px] bg-blue/12 px-3 py-[5px] text-[13px] font-semibold text-blue" onClick={copyLink}>
+            Copy
+          </button>
+        </div>
       </Sheet>
     </>
   )

@@ -112,6 +112,11 @@ impl Satchel {
         Ok(token)
     }
 
+    /// Runs `query` and returns its rows.
+    pub(super) fn rows(&self, query: &str, bindings: Vec<SqlStorageValue>) -> Result<Vec<Value>> {
+        self.sql.exec(query, Some(bindings))?.to_array()
+    }
+
     pub(super) fn random_token(bytes: usize) -> Result<String> {
         let mut random = vec![0u8; bytes];
         getrandom::getrandom(&mut random).map_err(|error| Error::RustError(error.to_string()))?;

@@ -19,26 +19,13 @@ export function Connect() {
 
   if (request.isError) return <Notice locked={false} head="Could not load this." rest="Reload the page to try again." />
   if (request.isPending) return null
-  if (request.data.status === "invalid") {
+  if ("error" in request.data) {
     return <Notice locked={false} head="This app sent a bad link." rest={`Connect again from the app. (${request.data.error})`} />
   }
+  const { name, place, deny_url } = request.data
   if (access.data?.status !== "found" || !access.data.signedIn) {
-    return (
-      <Notice
-        locked
-        head={`Sign in to connect ${request.data.name}.`}
-        rest="Text Satchel “send me my page” and open the link in this browser. Then come back to this tab."
-      />
-    )
-  }
-
-  const { name, place, denyUrl } = request.data
-
-  function allow() {
-    allowing.mutate(undefined, {
-      onSuccess: (url) => location.assign(url),
-      onError: () => toast("Could not connect that. Try again."),
-    })
+    const rest = "Text Satchel “send me my page” and open the link in this browser. Then come back to this tab."
+    return <Notice locked head={`Sign in to connect ${name}.`} rest={rest} />
   }
 
   return (
@@ -57,10 +44,14 @@ export function Connect() {
         <li>It cannot read your chat with Satchel or delete anything.</li>
       </ul>
       <div className="mt-5 flex w-full max-w-[340px] flex-col gap-2">
-        <button className={`${BUTTON_CLASS} bg-blue text-white`} disabled={allowing.isPending || allowing.isSuccess} onClick={allow}>
+        <button
+          className={`${BUTTON_CLASS} bg-blue text-white`}
+          disabled={allowing.isPending || allowing.isSuccess}
+          onClick={() => allowing.mutate(undefined, { onError: () => toast("Could not connect that. Try again.") })}
+        >
           Allow
         </button>
-        <a className={`${BUTTON_CLASS} bg-tint`} href={denyUrl}>
+        <a className={`${BUTTON_CLASS} bg-tint`} href={deny_url}>
           Cancel
         </a>
       </div>

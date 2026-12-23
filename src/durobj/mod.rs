@@ -13,15 +13,15 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use worker::{
     console_error, durable_object, DurableObject, Env, Error, Method, Request, Response, Result,
-    SqlStorage, State, Url, WebSocket, WebSocketIncomingMessage, WebSocketPair,
+    SqlStorage, SqlStorageValue, State, Url, WebSocket, WebSocketIncomingMessage, WebSocketPair,
 };
 
 mod apps;
 mod context;
 mod harness;
+mod mcp;
 mod reply;
 pub mod schema;
-mod staging;
 mod storage;
 
 use schema::*;
@@ -70,12 +70,14 @@ impl DurableObject for Satchel {
             (Method::Post, "/api/visibility") => self.set_visibility(req).await,
             (Method::Post, "/api/delete") => self.delete_from_page(req).await,
             (Method::Get, "/api/apps") => self.apps(),
-            (Method::Post, "/api/apps/request") => self.show_access_request(req).await,
-            (Method::Post, "/api/apps/allow") => self.allow_app(req).await,
+            (Method::Post, "/api/apps/request" | "/api/apps/allow") => self.answer_app(req).await,
             (Method::Post, "/api/apps/disconnect") => self.disconnect_app(req).await,
             (Method::Post, "/oauth/token") => self.issue_tokens(req).await,
-            (Method::Post, "/mcp") => self.mcp(req).await,
-            (Method::Post, "/staging/sign-in") => self.staging_sign_in(req).await,
+            (_, "/mcp") => self.mcp(req).await,
+            // Only `Api::staging_sign_in` sends this. The username is the query.
+            (Method::Get, "/staging/sign-in") => {
+                Response::ok(self.page_link(req.url()?.query().unwrap_or_default())?)
+            }
             _ => Response::error("not found", 404),
         }
     }
@@ -203,7 +205,7 @@ impl Satchel {
     }
 
     async fn delete_from_page(&self, mut req: Request) -> Result<Response> {
-        let Ok(request) = req.json::<ItemId>().await else {
+        let Ok(request) = req.json::<DeleteRequest>().await else {
             return Response::error("bad request", 400);
         };
         let deletion = match self.delete(request.id, None).await? {
@@ -349,7 +351,7 @@ struct Visibility {
 }
 
 #[derive(Deserialize)]
-struct ItemId {
+struct DeleteRequest {
     id: i64,
 }
 
@@ -395,21 +397,15 @@ const SESSION_COOKIE: &str = "__Host-session";
 
 const PAGE_SIZE: i64 = 200;
 
-const TOKEN_BYTES: usize = 32;
-
 /// The `message_id` of what a connected app saves. No text has it, because their ids start at 1.
 const APP_SAVE_ID: i64 = 0;
-
 const ALREADY_SAVED: &str = "the user already saved this, so it is unchanged";
-
+const TOKEN_BYTES: usize = 32;
 /// An app swaps its one-time code right after the user taps Allow.
 const APP_CODE_SECONDS: i64 = 5 * 60;
-
 const APP_ACCESS_SECONDS: i64 = 60 * 60;
-
 /// An app that loses the answer to a refresh, or sends two at once, can repeat it for this long.
 const APP_REPEAT_SECONDS: i64 = 60;
-
 /// An app that does not come back for this long must ask again.
 const APP_IDLE_SECONDS: i64 = 90 * 24 * 60 * 60;
 
