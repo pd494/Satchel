@@ -351,24 +351,33 @@ pub struct AppCode {
 }
 
 // `apps`: each app the user connected, with the hashes of its tokens. `place` is where the app
-// took the user back to. The app picks its own `name`.
-// +----+-----------+--------+------------+-------------+--------------+--------------+--------------+
-// | id | client_id | name   | place      | access_hash | refresh_hash | connected_at | refreshed_at |
-// +----+-----------+--------+------------+-------------+--------------+--------------+--------------+
-// | 1  | "eyJjbG…" | "Grok" | "grok.com" | "9f86d08…"  | "60303ae…"   | 1761600000   | 1761600000   |
-// +----+-----------+--------+------------+-------------+--------------+--------------+--------------+
+// took the user back to. The app picks its own `name`. `seed` makes the next tokens from a refresh
+// token, so an app that repeats a refresh gets the same ones.
+// +----+-----------+--------+------------+----------+-------------+--------------+-----------+--------------+--------------+
+// | id | client_id | name   | place      | seed     | access_hash | refresh_hash | used_hash | connected_at | refreshed_at |
+// +----+-----------+--------+------------+----------+-------------+--------------+-----------+--------------+--------------+
+// | 1  | "eyJjbG…" | "Grok" | "grok.com" | "k3Jf9…" | "9f86d08…"  | "60303ae…"   | NULL      | 1761600000   | 1761600000   |
+// +----+-----------+--------+------------+----------+-------------+--------------+-----------+--------------+--------------+
 pub const CREATE_APPS: &str = r#"
 CREATE TABLE IF NOT EXISTS apps (
     id           INTEGER PRIMARY KEY,
     client_id    TEXT NOT NULL,
     name         TEXT NOT NULL,
     place        TEXT NOT NULL,
+    seed         TEXT NOT NULL,
     access_hash  TEXT NOT NULL UNIQUE,
     refresh_hash TEXT NOT NULL UNIQUE,
+    used_hash    TEXT,
     connected_at INTEGER NOT NULL DEFAULT (unixepoch()),
     refreshed_at INTEGER NOT NULL DEFAULT (unixepoch())
 ) STRICT;
 "#;
+
+#[derive(Deserialize)]
+pub struct Refreshing {
+    pub id: i64,
+    pub seed: String,
+}
 
 #[derive(Deserialize, Serialize)]
 pub struct ConnectedApp {

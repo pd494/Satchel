@@ -124,9 +124,7 @@ impl Satchel {
                 return Self::error(400, "invalid_target");
             }
         }
-        let access = Self::random_token(TOKEN_BYTES)?;
-        let refresh = Self::random_token(TOKEN_BYTES)?;
-        let connected = match field("grant_type") {
+        let tokens = match field("grant_type") {
             "authorization_code" => {
                 // Deleting the code first makes it work once, even when the rest is wrong.
                 let delete_query = "DELETE FROM app_codes WHERE code_hash = ? \
@@ -143,69 +141,80 @@ impl Satchel {
                             && code.redirect_uri == field("redirect_uri")
                             && code.challenge == Self::hash(field("code_verifier")) =>
                     {
-                        self.connect_app(&code, &access, &refresh)?;
-                        true
+                        Some(self.connect_app(&code)?)
                     }
-                    _ => false,
+                    _ => None,
                 }
             }
-            "refresh_token" => self.refresh_app(
-                field("client_id"),
-                field("refresh_token"),
-                &access,
-                &refresh,
-            )?,
+            "refresh_token" => self.refresh_app(field("client_id"), field("refresh_token"))?,
             _ => return Self::error(400, "unsupported_grant_type"),
         };
-        if !connected {
-            return Self::error(400, "invalid_grant");
+        match tokens {
+            Some((access, refresh)) => {
+                Self::json(Metadata::tokens(&access, APP_ACCESS_SECONDS, &refresh))
+            }
+            None => Self::error(400, "invalid_grant"),
         }
-        Self::json(Metadata::tokens(&access, APP_ACCESS_SECONDS, &refresh))
     }
 
-    fn connect_app(&self, code: &AppCode, access: &str, refresh: &str) -> Result<()> {
+    /// Returns the app's access token and refresh token.
+    fn connect_app(&self, code: &AppCode) -> Result<(String, String)> {
         let app = App::parse(&code.client_id, &code.redirect_uri).map_err(Error::RustError)?;
+        let access = Self::random_token(TOKEN_BYTES)?;
+        let refresh = Self::random_token(TOKEN_BYTES)?;
         let insert_query = "INSERT INTO apps \
-            (client_id, name, place, access_hash, refresh_hash) VALUES (?, ?, ?, ?, ?)";
+            (client_id, name, place, seed, access_hash, refresh_hash) VALUES (?, ?, ?, ?, ?, ?)";
         self.sql.exec(
             insert_query,
             Some(vec![
                 code.client_id.as_str().into(),
                 app.name.into(),
                 app.place.into(),
-                Self::hash(access).into(),
-                Self::hash(refresh).into(),
+                Self::random_token(TOKEN_BYTES)?.into(),
+                Self::hash(&access).into(),
+                Self::hash(&refresh).into(),
             ]),
         )?;
-        Ok(())
+        Ok((access, refresh))
     }
 
-    /// Replaces both tokens of an app. A refresh token works once.
-    fn refresh_app(
-        &self,
-        client_id: &str,
-        used: &str,
-        access: &str,
-        refresh: &str,
-    ) -> Result<bool> {
-        let update_query = "UPDATE apps SET access_hash = ?, refresh_hash = ?, \
-            refreshed_at = unixepoch() \
-            WHERE refresh_hash = ? AND client_id = ? AND refreshed_at > unixepoch() - ? \
-            RETURNING id";
-        let refreshed: Vec<Value> = self
+    /// Replaces both tokens of an app. A refresh token works once, except that a repeat within
+    /// `APP_REPEAT_SECONDS` returns the same new tokens.
+    fn refresh_app(&self, client_id: &str, used: &str) -> Result<Option<(String, String)>> {
+        let used_hash = Self::hash(used);
+        let select_query = "SELECT id, seed FROM apps WHERE client_id = ?1 AND ( \
+            (refresh_hash = ?2 AND refreshed_at > unixepoch() - ?3) \
+            OR (used_hash = ?2 AND refreshed_at > unixepoch() - ?4))";
+        let mut found: Vec<Refreshing> = self
             .sql
             .exec(
-                update_query,
+                select_query,
                 Some(vec![
-                    Self::hash(access).into(),
-                    Self::hash(refresh).into(),
-                    Self::hash(used).into(),
                     client_id.into(),
+                    used_hash.as_str().into(),
                     APP_IDLE_SECONDS.into(),
+                    APP_REPEAT_SECONDS.into(),
                 ]),
             )?
             .to_array()?;
-        Ok(!refreshed.is_empty())
+        let Some(app) = found.pop() else {
+            return Ok(None);
+        };
+        let access = Self::hash(&format!("{} access {used}", app.seed));
+        let refresh = Self::hash(&format!("{} refresh {used}", app.seed));
+        // A repeat matches no `refresh_hash`, so it changes nothing.
+        let update_query = "UPDATE apps SET access_hash = ?, refresh_hash = ?, \
+            used_hash = refresh_hash, refreshed_at = unixepoch() WHERE id = ? AND refresh_hash = ?";
+        self.sql.exec(
+            update_query,
+            Some(vec![
+                Self::hash(&access).into(),
+                Self::hash(&refresh).into(),
+                app.id.into(),
+                used_hash.into(),
+            ]),
+        )?;
+        Ok(Some((access, refresh)))
     }
 
     // --- The page's list of apps -----------------------------------------------------------------

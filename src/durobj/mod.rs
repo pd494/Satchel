@@ -400,10 +400,15 @@ const TOKEN_BYTES: usize = 32;
 /// The `message_id` of what a connected app saves. No text has it, because their ids start at 1.
 const APP_SAVE_ID: i64 = 0;
 
+const ALREADY_SAVED: &str = "the user already saved this, so it is unchanged";
+
 /// An app swaps its one-time code right after the user taps Allow.
 const APP_CODE_SECONDS: i64 = 5 * 60;
 
 const APP_ACCESS_SECONDS: i64 = 60 * 60;
+
+/// An app that loses the answer to a refresh, or sends two at once, can repeat it for this long.
+const APP_REPEAT_SECONDS: i64 = 60;
 
 /// An app that does not come back for this long must ask again.
 const APP_IDLE_SECONDS: i64 = 90 * 24 * 60 * 60;

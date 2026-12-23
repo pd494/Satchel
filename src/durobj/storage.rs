@@ -118,7 +118,7 @@ impl Satchel {
         Ok(URL_SAFE_NO_PAD.encode(random))
     }
 
-    pub(crate) fn hash(token: &str) -> String {
+    pub(super) fn hash(token: &str) -> String {
         URL_SAFE_NO_PAD.encode(Sha256::digest(token.as_bytes()))
     }
 
@@ -239,8 +239,7 @@ impl Satchel {
         let insert_query =
             "INSERT INTO saved (message_id, media, content, title, context, description, vector, \
             image, image_ratio) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) \
-            ON CONFLICT (content) DO UPDATE SET \
-            message_id = iif(excluded.message_id > 0, excluded.message_id, message_id), \
+            ON CONFLICT (content) DO UPDATE SET message_id = excluded.message_id, \
             title = COALESCE(excluded.title, title), \
             context = COALESCE(excluded.context, context), \
             description = COALESCE(excluded.description, description), \

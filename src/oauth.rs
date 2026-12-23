@@ -4,6 +4,9 @@ use serde_json::{json, Value};
 use worker::Url;
 
 const SCOPE: &str = "satchel";
+/// An app sends its client id, a redirect URI, and its `state` back in one request of at most
+/// `MAX_BODY_BYTES`.
+const MAX_CLAIM_BYTES: usize = 2_048;
 const MAX_REDIRECT_URIS: usize = 10;
 const MAX_NAME_CHARS: usize = 40;
 /// Desktop apps that take the user back with their own URL scheme. A reverse-domain scheme, such
@@ -79,7 +82,29 @@ pub struct Client {
 
 impl Client {
     pub fn register(body: &str) -> Result<Value, String> {
-        let mut client: Self = serde_json::from_str(body).map_err(|error| error.to_string())?;
+        let client = Self::parse(body.as_bytes())?;
+        let claim = serde_json::to_vec(&client).map_err(|error| error.to_string())?;
+        if claim.len() > MAX_CLAIM_BYTES {
+            return Err("the redirect_uris are too long".to_string());
+        }
+        Ok(json!({
+            "client_id": BASE64.encode(claim),
+            "client_name": client.name,
+            "redirect_uris": client.redirect_uris,
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"],
+            "token_endpoint_auth_method": "none",
+            "scope": SCOPE,
+        }))
+    }
+
+    /// Nothing signs a client id, so this checks it as if it were a new claim.
+    fn from_id(id: &str) -> Option<Self> {
+        Self::parse(&BASE64.decode(id).ok()?).ok()
+    }
+
+    fn parse(claim: &[u8]) -> Result<Self, String> {
+        let mut client: Self = serde_json::from_slice(claim).map_err(|error| error.to_string())?;
         client.name = client
             .name
             .chars()
@@ -94,20 +119,7 @@ impl Client {
                 return Err(format!("{uri} is not an allowed redirect URI"));
             }
         }
-        let claim = serde_json::to_vec(&client).map_err(|error| error.to_string())?;
-        Ok(json!({
-            "client_id": BASE64.encode(claim),
-            "client_name": client.name,
-            "redirect_uris": client.redirect_uris,
-            "grant_types": ["authorization_code", "refresh_token"],
-            "response_types": ["code"],
-            "token_endpoint_auth_method": "none",
-            "scope": SCOPE,
-        }))
-    }
-
-    fn from_id(id: &str) -> Option<Self> {
-        serde_json::from_slice(&BASE64.decode(id).ok()?).ok()
+        Ok(client)
     }
 }
 

@@ -247,6 +247,16 @@ impl Satchel {
 
     // --- Tools -----------------------------------------------------------------------------------
 
+    /// Whether the user saved `content`, and not a connected app.
+    fn user_saved(&self, content: &str) -> Result<bool> {
+        let select_query = "SELECT 1 FROM saved WHERE content = ? AND message_id != ? LIMIT 1";
+        let found: Vec<serde_json::Value> = self
+            .sql
+            .exec(select_query, Some(vec![content.into(), APP_SAVE_ID.into()]))?
+            .to_array()?;
+        Ok(!found.is_empty())
+    }
+
     pub(super) async fn save(
         &self,
         message_id: i64,
@@ -256,6 +266,9 @@ impl Satchel {
         let mut save_result = Vec::new();
         if urls.is_empty() {
             if let Some(user_context) = user_context {
+                if message_id == APP_SAVE_ID && self.user_saved(user_context)? {
+                    return Ok(ToolResult::Done(ALREADY_SAVED.to_string()));
+                }
                 let vector = self
                     .agent
                     .embed(Agent::SAVED_ITEM, user_context, None)
@@ -268,6 +281,10 @@ impl Satchel {
                 let Some(link) = Link::find_all(url).pop() else {
                     return Ok(ToolResult::Error(format!("{url} is not a URL")));
                 };
+                if message_id == APP_SAVE_ID && self.user_saved(link.url.as_str())? {
+                    save_result.push(format!("- {url} ({ALREADY_SAVED})"));
+                    continue;
+                }
                 let media = Media::read(&link.url, user_context, &self.env, &self.agent).await;
                 let vector = self
                     .agent

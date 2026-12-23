@@ -123,7 +123,7 @@ impl Api {
         let url = req.url()?;
 
         if req.method() == Method::Post || url.path() == "/api/items" {
-            if Self::too_many(env, Self::visitor(&req, name)?).await? {
+            if Self::too_many(&req, env, name).await? {
                 return Response::error("too many requests", 429);
             }
             let origin = req.headers().get("origin")?;
@@ -183,7 +183,7 @@ impl Api {
         if req.method() != Method::Post {
             return Response::error("method not allowed", 405);
         }
-        if Self::too_many(env, Self::visitor(&req, name)?).await? {
+        if Self::too_many(&req, env, name).await? {
             return Response::error("too many requests", 429);
         }
         let Some(stub) = Self::satchel(env, name).await? else {
@@ -206,13 +206,7 @@ impl Api {
     }
 
     async fn mcp(mut req: Request, env: &Env, name: &str) -> Result<Response> {
-        // Many users of one app share its IP addresses, so each token has its own limit.
-        let authorization = req.headers().get("authorization")?;
-        let limit_key = match &authorization {
-            Some(token) => format!("app {}", Satchel::hash(token)),
-            None => Self::visitor(&req, name)?,
-        };
-        if Self::too_many(env, limit_key).await? {
+        if Self::too_many(&req, env, name).await? {
             return Response::error("too many requests", 429);
         }
         let Some(stub) = Self::satchel(env, name).await? else {
@@ -220,7 +214,7 @@ impl Api {
         };
 
         let origin = req.url()?.origin().ascii_serialization();
-        let Some(authorization) = authorization else {
+        let Some(authorization) = req.headers().get("authorization")? else {
             return Self::ask_to_connect(&origin);
         };
         if req.method() != Method::Post {
@@ -298,12 +292,9 @@ impl Api {
         stub.fetch_with_request(request).await
     }
 
-    fn visitor(req: &Request, name: &str) -> Result<String> {
+    async fn too_many(req: &Request, env: &Env, name: &str) -> Result<bool> {
         let ip = req.headers().get("cf-connecting-ip")?.unwrap_or_default();
-        Ok(format!("{ip} {name}"))
-    }
-
-    async fn too_many(env: &Env, key: String) -> Result<bool> {
+        let key = format!("{ip} {name}");
         Ok(!env.rate_limiter("PAGE_LIMIT")?.limit(key).await?.success)
     }
 
