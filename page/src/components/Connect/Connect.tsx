@@ -9,8 +9,11 @@ const BUTTON_CLASS =
   "flex h-11 w-full items-center justify-center rounded-[12px] text-[15px] font-semibold transition-transform duration-150 ease-soft active:scale-[.97] disabled:opacity-60"
 
 export function Connect() {
-  // The sign-in link opens in another tab. Coming back here loads the access again.
-  const access = useQuery({ ...Queries.access, refetchOnWindowFocus: "always" })
+  // The sign-in link opens in another tab, so this one checks until the user is signed in.
+  const access = useQuery({
+    ...Queries.access,
+    refetchInterval: ({ state }) => (state.data?.status === "found" && !state.data.signedIn ? 3_000 : false),
+  })
   const request = useQuery(Queries.accessRequest)
   const allowing = useMutation(Queries.allowApp)
 

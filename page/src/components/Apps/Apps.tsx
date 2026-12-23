@@ -42,7 +42,7 @@ export function Apps({ desktop }: { desktop: boolean }) {
         onClick={() => setOpen(true)}
       >
         <Blocks size={14} aria-hidden />
-        Apps
+        <span className="max-md:sr-only">Apps</span>
       </button>
       <Sheet desktop={desktop} open={open} onOpenChange={setOpen} title="Apps">
         <h3 className={HEADING_CLASS}>Connect an app</h3>
@@ -64,7 +64,7 @@ export function Apps({ desktop }: { desktop: boolean }) {
               <span className="min-w-0 flex-1">
                 <b className="block truncate text-[15px] font-medium">{app.name}</b>
                 <small className="block truncate text-[12.5px] text-gray">
-                  {app.place} · since {connectedOn(app)}
+                  {app.place} · {connectedOn(app)}
                 </small>
               </span>
               <button
