@@ -26,14 +26,6 @@ impl Usernames {
         }
     }
 
-    /// Production made this table by hand.
-    pub async fn create_table(env: &Env) -> Result<()> {
-        let create_query = "CREATE TABLE IF NOT EXISTS usernames (username TEXT PRIMARY KEY, \
-            user_do_id TEXT UNIQUE NOT NULL, claimed_at INTEGER NOT NULL) STRICT";
-        env.d1(BINDING)?.prepare(create_query).run().await?;
-        Ok(())
-    }
-
     pub async fn username(
         env: &Env,
         user_do_id: &str,

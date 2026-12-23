@@ -16,10 +16,7 @@ impl Satchel {
             Err(refusal) => return refusal.response(),
         };
         let result = match &request.method {
-            McpMethod::Discover => McpRequest::discover(),
-            McpMethod::Initialize { version } => McpRequest::initialize(version),
-            McpMethod::Ping => json!({}),
-            McpMethod::ListTools => McpRequest::tools(),
+            McpMethod::Answer(result) => result.clone(),
             McpMethod::CallTool(call) => McpRequest::tool_result(self.run_app_tool(call).await),
         };
         request.respond(result)
@@ -28,10 +25,9 @@ impl Satchel {
     async fn run_app_tool(&self, call: &std::result::Result<ToolCall, String>) -> ToolResult {
         let result = match call {
             Ok(ToolCall::Search(search)) => self.search(search, None).await,
-            Ok(ToolCall::Save { urls, note }) => match self.new_app_save_id() {
-                Ok(id) => self.save(id, urls, note.as_deref()).await,
-                Err(error) => Err(error),
-            },
+            Ok(ToolCall::Save { urls, note }) => {
+                self.save(APP_SAVE_ID, urls, note.as_deref()).await
+            }
             Ok(_) => Err("an app can only search and save".into()),
             Err(error) => return ToolResult::Error(error.clone()),
         };
@@ -50,10 +46,16 @@ impl Satchel {
             return Ok(false);
         }
         let select_query =
-            "SELECT id FROM apps WHERE access_hash = ? AND access_expires_at > unixepoch()";
+            "SELECT id FROM apps WHERE access_hash = ? AND refreshed_at > unixepoch() - ?";
         let found: Vec<Value> = self
             .sql
-            .exec(select_query, Some(vec![Self::hash(token.trim()).into()]))?
+            .exec(
+                select_query,
+                Some(vec![
+                    Self::hash(token.trim()).into(),
+                    APP_ACCESS_SECONDS.into(),
+                ]),
+            )?
             .to_array()?;
         Ok(!found.is_empty())
     }
@@ -62,22 +64,19 @@ impl Satchel {
 
     /// What the Allow screen shows, and the URL that says no.
     pub(super) async fn show_access_request(&self, mut req: Request) -> Result<Response> {
-        let (request, app, origin) = match Self::access_request(&mut req).await? {
+        let (_, app) = match Self::access_request(&mut req).await? {
             Ok(parsed) => parsed,
-            Err(error) => return Ok(Self::json(json!({ "error": error }))?.with_status(400)),
+            Err(error) => return Self::error(400, &error),
         };
-        let deny_url = request.answer(&app, &origin, "error", "access_denied");
+        let deny_url = app.answer("error", "access_denied");
         Self::json(json!({ "name": app.name, "place": app.place, "deny_url": deny_url }))
     }
 
     /// The user tapped Allow. Returns the URL that takes a one-time code to the app.
     pub(super) async fn allow_app(&self, mut req: Request) -> Result<Response> {
-        if !self.signed_in(&req)? {
-            return Ok(Self::json(json!({ "error": "Sign in first." }))?.with_status(401));
-        }
-        let (request, app, origin) = match Self::access_request(&mut req).await? {
+        let (request, app) = match Self::access_request(&mut req).await? {
             Ok(parsed) => parsed,
-            Err(error) => return Ok(Self::json(json!({ "error": error }))?.with_status(400)),
+            Err(error) => return Self::error(400, &error),
         };
         self.sql.exec(
             "DELETE FROM app_codes WHERE expires_at <= unixepoch()",
@@ -85,8 +84,8 @@ impl Satchel {
         )?;
         let code = Self::random_token(TOKEN_BYTES)?;
         let insert_query = "INSERT INTO app_codes \
-            (code_hash, client_id, redirect_uri, challenge, name, place, expires_at) \
-            VALUES (?, ?, ?, ?, ?, ?, unixepoch() + ?)";
+            (code_hash, client_id, redirect_uri, challenge, expires_at) \
+            VALUES (?, ?, ?, ?, unixepoch() + ?)";
         self.sql.exec(
             insert_query,
             Some(vec![
@@ -94,32 +93,27 @@ impl Satchel {
                 request.client_id.as_str().into(),
                 request.redirect_uri.as_str().into(),
                 request.code_challenge.as_str().into(),
-                app.name.as_str().into(),
-                app.place.as_str().into(),
                 APP_CODE_SECONDS.into(),
             ]),
         )?;
-        Self::json(json!({ "url": request.answer(&app, &origin, "code", &code) }))
+        Self::json(json!({ "url": app.answer("code", &code) }))
     }
 
     async fn access_request(
         req: &mut Request,
-    ) -> Result<std::result::Result<(AccessRequest, App, String), String>> {
-        let origin = req.headers().get(ORIGIN_HEADER)?.unwrap_or_default();
+    ) -> Result<std::result::Result<(AccessRequest, App), String>> {
+        let origin = req.url()?.origin().ascii_serialization();
         let Ok(request) = req.json::<AccessRequest>().await else {
             return Ok(Err("the link is missing a part".to_string()));
         };
-        Ok(match request.app(&origin) {
-            Ok(app) => Ok((request, app, origin)),
-            Err(error) => Err(error),
-        })
+        Ok(request.app(&origin).map(|app| (request, app)))
     }
 
     // --- Tokens ----------------------------------------------------------------------------------
 
     /// The OAuth token endpoint: swaps a one-time code, or a refresh token, for new tokens.
     pub(super) async fn issue_tokens(&self, mut req: Request) -> Result<Response> {
-        let origin = req.headers().get(ORIGIN_HEADER)?.unwrap_or_default();
+        let origin = req.url()?.origin().ascii_serialization();
         // A form body has the same encoding as a URL query.
         let form = Url::parse(&format!("https://do/?{}", req.text().await?))?;
         let form: HashMap<_, _> = form.query_pairs().into_owned().collect();
@@ -127,7 +121,7 @@ impl Satchel {
 
         if let Some(resource) = form.get("resource") {
             if !Metadata::is_for_mcp(resource, &origin) {
-                return Self::token_error("invalid_target");
+                return Self::error(400, "invalid_target");
             }
         }
         let access = Self::random_token(TOKEN_BYTES)?;
@@ -137,7 +131,7 @@ impl Satchel {
                 // Deleting the code first makes it work once, even when the rest is wrong.
                 let delete_query = "DELETE FROM app_codes WHERE code_hash = ? \
                     AND expires_at > unixepoch() \
-                    RETURNING client_id, redirect_uri, challenge, name, place";
+                    RETURNING client_id, redirect_uri, challenge";
                 let mut codes: Vec<AppCode> = self
                     .sql
                     .exec(delete_query, Some(vec![Self::hash(field("code")).into()]))?
@@ -161,30 +155,25 @@ impl Satchel {
                 &access,
                 &refresh,
             )?,
-            _ => return Self::token_error("unsupported_grant_type"),
+            _ => return Self::error(400, "unsupported_grant_type"),
         };
         if !connected {
-            return Self::token_error("invalid_grant");
+            return Self::error(400, "invalid_grant");
         }
         Self::json(Metadata::tokens(&access, APP_ACCESS_SECONDS, &refresh))
     }
 
-    fn token_error(error: &str) -> Result<Response> {
-        Ok(Self::json(json!({ "error": error }))?.with_status(400))
-    }
-
     fn connect_app(&self, code: &AppCode, access: &str, refresh: &str) -> Result<()> {
+        let app = App::parse(&code.client_id, &code.redirect_uri).map_err(Error::RustError)?;
         let insert_query = "INSERT INTO apps \
-            (client_id, name, place, access_hash, access_expires_at, refresh_hash) \
-            VALUES (?, ?, ?, ?, unixepoch() + ?, ?)";
+            (client_id, name, place, access_hash, refresh_hash) VALUES (?, ?, ?, ?, ?)";
         self.sql.exec(
             insert_query,
             Some(vec![
                 code.client_id.as_str().into(),
-                code.name.as_str().into(),
-                code.place.as_str().into(),
+                app.name.into(),
+                app.place.into(),
                 Self::hash(access).into(),
-                APP_ACCESS_SECONDS.into(),
                 Self::hash(refresh).into(),
             ]),
         )?;
@@ -199,8 +188,8 @@ impl Satchel {
         access: &str,
         refresh: &str,
     ) -> Result<bool> {
-        let update_query = "UPDATE apps SET access_hash = ?, \
-            access_expires_at = unixepoch() + ?, refresh_hash = ?, refreshed_at = unixepoch() \
+        let update_query = "UPDATE apps SET access_hash = ?, refresh_hash = ?, \
+            refreshed_at = unixepoch() \
             WHERE refresh_hash = ? AND client_id = ? AND refreshed_at > unixepoch() - ? \
             RETURNING id";
         let refreshed: Vec<Value> = self
@@ -209,7 +198,6 @@ impl Satchel {
                 update_query,
                 Some(vec![
                     Self::hash(access).into(),
-                    APP_ACCESS_SECONDS.into(),
                     Self::hash(refresh).into(),
                     Self::hash(used).into(),
                     client_id.into(),
@@ -222,10 +210,7 @@ impl Satchel {
 
     // --- The page's list of apps -----------------------------------------------------------------
 
-    pub(super) fn apps(&self, req: &Request) -> Result<Response> {
-        if !self.signed_in(req)? {
-            return Ok(Self::json(json!({ "error": "Sign in first." }))?.with_status(401));
-        }
+    pub(super) fn apps(&self) -> Result<Response> {
         self.sql.exec(
             "DELETE FROM apps WHERE refreshed_at <= unixepoch() - ?",
             Some(vec![APP_IDLE_SECONDS.into()]),
@@ -236,9 +221,6 @@ impl Satchel {
     }
 
     pub(super) async fn disconnect_app(&self, mut req: Request) -> Result<Response> {
-        if !self.signed_in(&req)? {
-            return Ok(Self::json(json!({ "error": "Sign in first." }))?.with_status(401));
-        }
         let Ok(request) = req.json::<ItemId>().await else {
             return Response::error("bad request", 400);
         };

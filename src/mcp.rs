@@ -37,10 +37,8 @@ pub struct McpRequest {
 }
 
 pub enum McpMethod {
-    Discover,
-    Initialize { version: &'static str },
-    Ping,
-    ListTools,
+    /// Needs nothing from the satchel, so the result is ready.
+    Answer(Value),
     CallTool(std::result::Result<ToolCall, String>),
 }
 
@@ -100,16 +98,15 @@ impl McpRequest {
         }
 
         let method = match method {
-            "server/discover" if !handshake => McpMethod::Discover,
+            "server/discover" if !handshake => McpMethod::Answer(Self::discover()),
             "initialize" => {
                 let asked = params["protocolVersion"].as_str().unwrap_or_default();
                 let known = HANDSHAKE_VERSIONS.iter().find(|known| **known == asked);
-                McpMethod::Initialize {
-                    version: known.unwrap_or(&HANDSHAKE_VERSIONS[0]),
-                }
+                let version = known.unwrap_or(&HANDSHAKE_VERSIONS[0]);
+                McpMethod::Answer(Self::initialize(version))
             }
-            "ping" if handshake => McpMethod::Ping,
-            "tools/list" => McpMethod::ListTools,
+            "ping" if handshake => McpMethod::Answer(json!({})),
+            "tools/list" => McpMethod::Answer(Self::tools()),
             "tools/call" => {
                 let name = params["name"].as_str().unwrap_or_default();
                 if !matches!(name, "save" | "search") {
@@ -169,13 +166,10 @@ impl McpRequest {
     }
 
     fn tool_call(name: &str, arguments: &Value) -> std::result::Result<ToolCall, String> {
-        let mut input = match arguments {
-            Value::Null => json!({}),
-            arguments => arguments.clone(),
+        let input = match arguments {
+            Value::Null => &json!({}),
+            arguments => arguments,
         };
-        if name == "save" && input.is_object() && input["urls"].is_null() {
-            input["urls"] = json!([]);
-        }
         let mut call = serde_json::from_value(json!({ "name": name, "input": input }))
             .map_err(|error| error.to_string())?;
         if let ToolCall::Save { urls, note } = &mut call {
@@ -191,7 +185,7 @@ impl McpRequest {
         json!({ "name": "satchel", "title": "Satchel", "version": env!("CARGO_PKG_VERSION") })
     }
 
-    pub fn discover() -> Value {
+    fn discover() -> Value {
         json!({
             "supportedVersions": [STATELESS_VERSION],
             "capabilities": { "tools": {} },
@@ -201,7 +195,7 @@ impl McpRequest {
         })
     }
 
-    pub fn initialize(version: &str) -> Value {
+    fn initialize(version: &str) -> Value {
         json!({
             "protocolVersion": version,
             "capabilities": { "tools": {} },
@@ -225,7 +219,7 @@ impl McpRequest {
 
     /// The tools an app gets. They read and add saves. The chat, the settings, and deleting stay
     /// with the user.
-    pub fn tools() -> Value {
+    fn tools() -> Value {
         json!({
             "tools": [
                 {

@@ -172,19 +172,39 @@ pub struct AccessRequest {
     resource: Option<String>,
 }
 
-/// An `AccessRequest` that is safe to show and to answer.
+/// The app behind an `AccessRequest` that is safe to show and to answer.
 pub struct App {
     pub name: String,
     pub place: String,
     redirect: Url,
 }
 
-impl AccessRequest {
-    pub fn app(&self, origin: &str) -> Result<App, String> {
-        let client = Client::from_id(&self.client_id).ok_or("the client_id is unknown")?;
-        let redirect = Redirect::parse(&self.redirect_uri)
+impl App {
+    pub fn parse(client_id: &str, redirect_uri: &str) -> Result<Self, String> {
+        let client = Client::from_id(client_id).ok_or("the client_id is unknown")?;
+        let redirect = Redirect::parse(redirect_uri)
             .filter(|redirect| redirect.is_registered(&client))
             .ok_or("the app did not register this redirect_uri")?;
+        let place = redirect.place();
+        let name = client.name.trim();
+        Ok(Self {
+            name: if name.is_empty() { &place } else { name }.to_string(),
+            place,
+            redirect: redirect.url,
+        })
+    }
+
+    /// The URL that gives the app its answer: a `code`, or an `error`.
+    pub fn answer(&self, key: &str, value: &str) -> String {
+        let mut url = self.redirect.clone();
+        url.query_pairs_mut().append_pair(key, value);
+        url.into()
+    }
+}
+
+impl AccessRequest {
+    pub fn app(&self, origin: &str) -> Result<App, String> {
+        let mut app = App::parse(&self.client_id, &self.redirect_uri)?;
         if self.response_type != "code" {
             return Err("response_type must be code".to_string());
         }
@@ -197,25 +217,11 @@ impl AccessRequest {
                 return Err("the resource is not this satchel".to_string());
             }
         }
-        let place = redirect.place();
-        let name = client.name.trim();
-        Ok(App {
-            name: if name.is_empty() { &place } else { name }.to_string(),
-            place,
-            redirect: redirect.url,
-        })
-    }
-
-    /// The URL that gives the app its answer: a `code`, or an `error`.
-    pub fn answer(&self, app: &App, origin: &str, key: &str, value: &str) -> String {
-        let mut url = app.redirect.clone();
-        {
-            let mut query = url.query_pairs_mut();
-            query.append_pair(key, value).append_pair("iss", origin);
-            if let Some(state) = &self.state {
-                query.append_pair("state", state);
-            }
+        // Every answer names this server and repeats the app's `state`.
+        app.redirect.query_pairs_mut().append_pair("iss", origin);
+        if let Some(state) = &self.state {
+            app.redirect.query_pairs_mut().append_pair("state", state);
         }
-        url.into()
+        Ok(app)
     }
 }

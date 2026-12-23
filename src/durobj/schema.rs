@@ -113,8 +113,8 @@ END;
 
 // --- saved ---------------------------------------------------------------------------------------
 
-// `saved`: every saved link, file, and note. A row with `due_at` is a pending reminder. A negative
-// `message_id` means a connected app saved it, not a text.
+// `saved`: every saved link, file, and note. A row with `due_at` is a pending reminder. `message_id`
+// is `APP_SAVE_ID` when a connected app saved it, not a text.
 // +----+------------+-------+----------------+----------------+---------------+--------------+--------+--------+-------------+------------+------------+--------+----------+
 // | id | message_id | media | content        | title          | description   | context      | vector | image  | image_ratio | created_at | due_at     | repeat | until_at |
 // +----+------------+-------+----------------+----------------+---------------+--------------+--------+--------+-------------+------------+------------+--------+----------+
@@ -328,19 +328,17 @@ impl Token {
 // --- app_codes and apps --------------------------------------------------------------------------
 
 // `app_codes`: the hash of each one-time code that an app swaps for its tokens.
-// +-----------+-----------+----------------+-----------+--------+------------+------------+
-// | code_hash | client_id | redirect_uri   | challenge | name   | place      | expires_at |
-// +-----------+-----------+----------------+-----------+--------+------------+------------+
-// | "9f86d08" | "eyJjbG…" | "https://gro…" | "E9Melh…" | "Grok" | "grok.com" | 1761600300 |
-// +-----------+-----------+----------------+-----------+--------+------------+------------+
+// +-----------+-----------+----------------+-----------+------------+
+// | code_hash | client_id | redirect_uri   | challenge | expires_at |
+// +-----------+-----------+----------------+-----------+------------+
+// | "9f86d08" | "eyJjbG…" | "https://gro…" | "E9Melh…" | 1761600300 |
+// +-----------+-----------+----------------+-----------+------------+
 pub const CREATE_APP_CODES: &str = r#"
 CREATE TABLE IF NOT EXISTS app_codes (
     code_hash    TEXT PRIMARY KEY,
     client_id    TEXT NOT NULL,
     redirect_uri TEXT NOT NULL,
     challenge    TEXT NOT NULL,
-    name         TEXT NOT NULL,
-    place        TEXT NOT NULL,
     expires_at   INTEGER NOT NULL
 ) STRICT;
 "#;
@@ -350,28 +348,25 @@ pub struct AppCode {
     pub client_id: String,
     pub redirect_uri: String,
     pub challenge: String,
-    pub name: String,
-    pub place: String,
 }
 
 // `apps`: each app the user connected, with the hashes of its tokens. `place` is where the app
 // took the user back to. The app picks its own `name`.
-// +----+-----------+--------+------------+-------------+-------------------+--------------+--------------+--------------+
-// | id | client_id | name   | place      | access_hash | access_expires_at | refresh_hash | connected_at | refreshed_at |
-// +----+-----------+--------+------------+-------------+-------------------+--------------+--------------+--------------+
-// | 1  | "eyJjbG…" | "Grok" | "grok.com" | "9f86d08…"  | 1761603600        | "60303ae…"   | 1761600000   | 1761600000   |
-// +----+-----------+--------+------------+-------------+-------------------+--------------+--------------+--------------+
+// +----+-----------+--------+------------+-------------+--------------+--------------+--------------+
+// | id | client_id | name   | place      | access_hash | refresh_hash | connected_at | refreshed_at |
+// +----+-----------+--------+------------+-------------+--------------+--------------+--------------+
+// | 1  | "eyJjbG…" | "Grok" | "grok.com" | "9f86d08…"  | "60303ae…"   | 1761600000   | 1761600000   |
+// +----+-----------+--------+------------+-------------+--------------+--------------+--------------+
 pub const CREATE_APPS: &str = r#"
 CREATE TABLE IF NOT EXISTS apps (
-    id                INTEGER PRIMARY KEY,
-    client_id         TEXT NOT NULL,
-    name              TEXT NOT NULL,
-    place             TEXT NOT NULL,
-    access_hash       TEXT NOT NULL UNIQUE,
-    access_expires_at INTEGER NOT NULL,
-    refresh_hash      TEXT NOT NULL UNIQUE,
-    connected_at      INTEGER NOT NULL DEFAULT (unixepoch()),
-    refreshed_at      INTEGER NOT NULL DEFAULT (unixepoch())
+    id           INTEGER PRIMARY KEY,
+    client_id    TEXT NOT NULL,
+    name         TEXT NOT NULL,
+    place        TEXT NOT NULL,
+    access_hash  TEXT NOT NULL UNIQUE,
+    refresh_hash TEXT NOT NULL UNIQUE,
+    connected_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    refreshed_at INTEGER NOT NULL DEFAULT (unixepoch())
 ) STRICT;
 "#;
 

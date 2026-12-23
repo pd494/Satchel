@@ -118,7 +118,7 @@ impl Satchel {
         Ok(URL_SAFE_NO_PAD.encode(random))
     }
 
-    pub(super) fn hash(token: &str) -> String {
+    pub(crate) fn hash(token: &str) -> String {
         URL_SAFE_NO_PAD.encode(Sha256::digest(token.as_bytes()))
     }
 
@@ -227,13 +227,6 @@ impl Satchel {
             turn.push(message);
         }
         Ok(turn)
-    }
-
-    /// The `message_id` for what an app saves in one call. No text goes with it, so it is a new
-    /// negative number. Saving an item again from an app keeps the text it came from.
-    pub(super) fn new_app_save_id(&self) -> Result<i64> {
-        let select_query = "SELECT min(0, COALESCE(min(message_id), 0)) - 1 AS id FROM saved";
-        Ok(self.sql.exec(select_query, None)?.one::<ItemId>()?.id)
     }
 
     pub(super) fn upsert_saved(

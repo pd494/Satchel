@@ -1,16 +1,14 @@
 import { useMutation, useQuery } from "@tanstack/react-query"
-import { Blocks, Link } from "lucide-react"
+import { Blocks } from "lucide-react"
 import { useState } from "react"
 import { toast } from "sonner"
 
+import { CopyRow } from "@/components/Sheet/CopyRow"
 import { Sheet } from "@/components/Sheet/Sheet"
+import { GROUP_CLASS, HEADER_BUTTON_CLASS, HEADING_CLASS, NOTE_CLASS } from "@/components/Sheet/styles"
 import type { ConnectedApp } from "@/model/api"
 import { Page } from "@/model/page"
 import { Queries } from "@/model/queries"
-
-const GROUP_CLASS = "overflow-hidden rounded-[13px] bg-white"
-const HEADING_CLASS = "mx-4 mt-5 mb-[7px] text-[11.5px] tracking-[.04em] text-gray uppercase"
-const NOTE_CLASS = "mx-4 mt-[7px] text-[12px] text-gray"
 
 function connectedOn(app: ConnectedApp) {
   return new Date(app.connected_at * 1000).toLocaleDateString("en-US", { month: "short", day: "numeric" })
@@ -28,31 +26,18 @@ export function Apps({ desktop }: { desktop: boolean }) {
     })
   }
 
-  function copyUrl() {
-    navigator.clipboard.writeText(Page.MCP_URL).then(
-      () => toast("URL copied"),
-      () => toast("Could not copy the URL"),
-    )
-  }
-
   return (
     <>
       <button
-        className="flex h-8 items-center gap-1.5 rounded-lg bg-[rgba(118,118,128,.12)] px-3 text-[13px] font-semibold transition-transform duration-150 ease-soft active:scale-[.97]"
+        className={HEADER_BUTTON_CLASS}
         onClick={() => setOpen(true)}
       >
         <Blocks size={14} aria-hidden />
-        <span className="max-md:sr-only">Apps</span>
+        <span className={desktop ? "" : "sr-only"}>Apps</span>
       </button>
       <Sheet desktop={desktop} open={open} onOpenChange={setOpen} title="Apps">
         <h3 className={HEADING_CLASS}>Connect an app</h3>
-        <div className={`${GROUP_CLASS} flex h-11 items-center gap-[11px] px-[13px] text-[15px]`}>
-          <Link size={17} className="flex-none text-gray" aria-hidden />
-          <span className="min-w-0 flex-1 truncate">{Page.MCP_URL}</span>
-          <button className="rounded-[13px] bg-blue/12 px-3 py-[5px] text-[13px] font-semibold text-blue" onClick={copyUrl}>
-            Copy
-          </button>
-        </div>
+        <CopyRow text={Page.MCP_URL} value={Page.MCP_URL} />
         <p className={NOTE_CLASS}>
           In Claude, ChatGPT, Grok, or another app, add a custom connector with this URL. The app can then search and save
           here. It cannot read your chat with Satchel or delete anything.

@@ -7,13 +7,12 @@ mod oauth;
 mod tools;
 mod usernames;
 
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use durobj::Satchel;
 use futures_util::StreamExt;
 use linq::{LinqRequestOutcome, LinqWebhook};
 use oauth::{Client, Metadata};
+use serde::Deserialize;
 use serde_json::json;
-use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use usernames::{Usernames, RESERVED_SUBDOMAINS};
 use worker::{
@@ -24,8 +23,6 @@ const PAGE_SUFFIX: &str = ".textsatchel.com";
 const EVENT_ID_HEADER: &str = "x-event-id";
 const SPACE_ID_HEADER: &str = "x-space-id";
 const SWIPED_ON_HEADER: &str = "x-swiped-on";
-/// The origin of the user's page, such as `https://ana.textsatchel.com`.
-const ORIGIN_HEADER: &str = "x-page-origin";
 const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; \
     style-src 'self' 'unsafe-inline' https://api.fontshare.com; font-src https://cdn.fontshare.com; \
     img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; \
@@ -34,6 +31,12 @@ const MAX_BODY_BYTES: usize = 8_192;
 const MAX_MCP_BYTES: usize = 65_536;
 
 struct Api;
+
+#[derive(Deserialize)]
+struct StagingLink {
+    key: String,
+    name: String,
+}
 
 /// What follows the username in a page's host. Staging sets its own.
 fn page_suffix(env: &Env) -> String {
@@ -65,7 +68,7 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     match (req.method(), req.path().as_str()) {
         (Method::Get, "/") => Response::ok("hello world"),
         (Method::Post, "/webhook") => Api::webhook(req, &env).await,
-        (Method::Post, "/staging/sign-in") => Api::staging_sign_in(req, &env).await,
+        (Method::Get, "/staging/sign-in") => Api::staging_sign_in(req, &env).await,
         _ => Response::error("not found", 404),
     }
 }
@@ -88,14 +91,7 @@ impl Api {
         if let Some(swiped_on) = &message.swiped_on {
             headers.set(SWIPED_ON_HEADER, swiped_on)?;
         }
-        let request = Request::new_with_init(
-            "https://do/",
-            RequestInit::new()
-                .with_method(Method::Post)
-                .with_body(Some(message.text.as_str().into()))
-                .with_headers(headers),
-        )?;
-        let mut response = stub.fetch_with_request(request).await?;
+        let mut response = Self::post(&stub, "https://do/", headers, message.text).await?;
         match response.status_code() {
             200..=299 => Response::ok("ok"),
             status => {
@@ -125,10 +121,9 @@ impl Api {
 
     async fn page_api(mut req: Request, env: &Env, name: &str) -> Result<Response> {
         let url = req.url()?;
-        let path = url.path().to_string();
 
-        if req.method() == Method::Post || path == "/api/items" {
-            if Self::too_many(&req, env, name).await? {
+        if req.method() == Method::Post || url.path() == "/api/items" {
+            if Self::too_many(env, Self::visitor(&req, name)?).await? {
                 return Response::error("too many requests", 429);
             }
             let origin = req.headers().get("origin")?;
@@ -147,7 +142,6 @@ impl Api {
         };
 
         let headers = Headers::new();
-        headers.set(ORIGIN_HEADER, &url.origin().ascii_serialization())?;
         if let Some(cookie) = req.headers().get("cookie")? {
             headers.set("cookie", &cookie)?;
         }
@@ -163,7 +157,7 @@ impl Api {
             init.with_body(Some(body.into()));
         }
 
-        let request = Request::new_with_init(&format!("https://do{path}"), &init)?;
+        let request = Request::new_with_init(url.as_str(), &init)?;
         stub.fetch_with_request(request).await
     }
 
@@ -189,7 +183,7 @@ impl Api {
         if req.method() != Method::Post {
             return Response::error("method not allowed", 405);
         }
-        if Self::too_many(&req, env, name).await? {
+        if Self::too_many(env, Self::visitor(&req, name)?).await? {
             return Response::error("too many requests", 429);
         }
         let Some(stub) = Self::satchel(env, name).await? else {
@@ -208,20 +202,17 @@ impl Api {
                 }
             });
         }
-        let headers = Headers::new();
-        headers.set(ORIGIN_HEADER, &req.url()?.origin().ascii_serialization())?;
-        Self::post(&stub, "/oauth/token", headers, body).await
+        Self::post(&stub, req.url()?.as_str(), Headers::new(), body).await
     }
 
     async fn mcp(mut req: Request, env: &Env, name: &str) -> Result<Response> {
         // Many users of one app share its IP addresses, so each token has its own limit.
         let authorization = req.headers().get("authorization")?;
         let limit_key = match &authorization {
-            Some(token) => format!("app {}", URL_SAFE_NO_PAD.encode(Sha256::digest(token))),
+            Some(token) => format!("app {}", Satchel::hash(token)),
             None => Self::visitor(&req, name)?,
         };
-        let limit = env.rate_limiter("PAGE_LIMIT")?.limit(limit_key).await?;
-        if !limit.success {
+        if Self::too_many(env, limit_key).await? {
             return Response::error("too many requests", 429);
         }
         let Some(stub) = Self::satchel(env, name).await? else {
@@ -247,7 +238,7 @@ impl Api {
         let Some(body) = Self::body(&mut req, MAX_MCP_BYTES).await? else {
             return Response::error("payload too large", 413);
         };
-        let response = Self::post(&stub, "/mcp", headers, body).await?;
+        let response = Self::post(&stub, req.url()?.as_str(), headers, body).await?;
         if response.status_code() == 401 {
             return Self::ask_to_connect(&origin);
         }
@@ -263,24 +254,28 @@ impl Api {
 
     // --- Staging ---------------------------------------------------------------------------------
 
-    /// Makes a satchel for the username in the body and returns a sign-in link. Production has no
+    /// Opens the satchel of the username in the link, and makes it if it is new. Production has no
     /// `STAGING_KEY`, so this is a 404 there.
-    async fn staging_sign_in(mut req: Request, env: &Env) -> Result<Response> {
+    async fn staging_sign_in(req: Request, env: &Env) -> Result<Response> {
         let Ok(key) = env.secret("STAGING_KEY") else {
             return Response::error("not found", 404);
         };
-        let expected = format!("Bearer {key}");
-        let sent = req.headers().get("authorization")?.unwrap_or_default();
-        if !bool::from(sent.as_bytes().ct_eq(expected.as_bytes())) {
-            return Response::error("wrong STAGING_KEY", 401);
+        let link = req.query::<StagingLink>()?;
+        if !bool::from(link.key.as_bytes().ct_eq(key.to_string().as_bytes())) {
+            return Response::error("wrong key", 401);
         }
-        let Some(name) = Self::body(&mut req, MAX_BODY_BYTES).await? else {
-            return Response::error("payload too large", 413);
+        let Some(name) = Usernames::parse(&link.name) else {
+            return Response::error("bad name", 400);
         };
         let stub = env
             .durable_object(Satchel::BINDING)?
-            .get_by_name(&format!("staging {}", name.trim().to_lowercase()))?;
-        Self::post(&stub, "/staging/sign-in", Headers::new(), name).await
+            .get_by_name(&format!("staging {name}"))?;
+        let url = "https://do/staging/sign-in";
+        let mut response = Self::post(&stub, url, Headers::new(), name).await?;
+        if response.status_code() != 200 {
+            return Ok(response);
+        }
+        Response::redirect(Url::parse(&response.text().await?)?)
     }
 
     // --- Requests --------------------------------------------------------------------------------
@@ -294,12 +289,12 @@ impl Api {
         Ok(Some(namespace.id_from_string(&user_do_id)?.get_stub()?))
     }
 
-    async fn post(stub: &Stub, path: &str, headers: Headers, body: String) -> Result<Response> {
+    async fn post(stub: &Stub, url: &str, headers: Headers, body: String) -> Result<Response> {
         let mut init = RequestInit::new();
         init.with_method(Method::Post)
             .with_headers(headers)
             .with_body(Some(body.into()));
-        let request = Request::new_with_init(&format!("https://do{path}"), &init)?;
+        let request = Request::new_with_init(url, &init)?;
         stub.fetch_with_request(request).await
     }
 
@@ -308,8 +303,7 @@ impl Api {
         Ok(format!("{ip} {name}"))
     }
 
-    async fn too_many(req: &Request, env: &Env, name: &str) -> Result<bool> {
-        let key = Self::visitor(req, name)?;
+    async fn too_many(env: &Env, key: String) -> Result<bool> {
         Ok(!env.rate_limiter("PAGE_LIMIT")?.limit(key).await?.success)
     }
 

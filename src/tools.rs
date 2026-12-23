@@ -47,6 +47,7 @@ pub enum ToolCall {
         emoji: Tapback,
     },
     Save {
+        #[serde(default)]
         urls: Vec<String>,
         note: Option<String>,
     },
