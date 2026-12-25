@@ -7,7 +7,7 @@ export const BEFORE = ["door", "apartment", "lamp", "stretch", "birthday", "kyot
 const link = (id, title, domain) => ({ image: `/api/images/${id}`, title, domain })
 
 const RAMEN = link(1, "Menya Kou, late-night ramen on 5th", "menyakou.com")
-const LAMP = link(13, "Dome lamp, moss", "objetshop.co")
+const LAMP = link(12, "Dome lamp, moss", "objetshop.co")
 
 export class Demo {
   constructor({ phone, board, seed = "some", width = () => (innerWidth < 900 ? 720 : 960), land = Flight.land, saved = () => {} }) {
