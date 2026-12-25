@@ -2,59 +2,48 @@ import { Board } from "./board.js"
 import { Flight } from "./flight.js"
 import { Phone } from "./phone.js"
 
-export const BEFORE = ["apartment", "poster", "stretch", "birthday", "kyoto", "lamp", "cafe", "door", "coffee", "paint", "lease", "stew"]
+export const BEFORE = ["door", "apartment", "lamp", "stretch", "birthday", "kyoto", "poster", "cafe", "coffee", "paint", "lease", "stew"]
 
 const link = (id, title, domain) => ({ image: `/api/images/${id}`, title, domain })
 
-const SAVES = {
-  ramen: { says: link(1, "Menya Kou, late-night ramen on 5th", "menyakou.com"), card: "Menya Kou" },
-  wifi: { says: "mom’s wifi is Lakehouse_5G, pw sunflower22", card: "Lakehouse" },
-  reminder: { says: "remind me to book it friday at 6pm", card: "book the ramen" },
-}
+const RAMEN = link(1, "Menya Kou, late-night ramen on 5th", "menyakou.com")
+const LAMP = link(13, "Dome lamp, moss", "objetshop.co")
 
 export class Demo {
-  constructor({ phone, board, seed = "some", width = () => (innerWidth < 900 ? 720 : 1040), land = Flight.land }) {
+  constructor({ phone, board, seed = "some", width = () => (innerWidth < 900 ? 720 : 960), land = Flight.land, saved = () => {} }) {
     this.phone = new Phone(phone)
     this.board = new Board(board, { seed, width })
     this.land = land
+    this.saved = saved
   }
 
-  async save(name, wait) {
-    const { says, card } = SAVES[name]
-    const bubble = says.domain ? await this.phone.paste(says, wait) : await this.phone.type(says, wait)
-    await wait(420)
+  async ask(question, answers, card, wait) {
+    this.board.forget()
+    await this.phone.type(question, wait)
+    await wait(300)
+    for (const answer of answers) await this.phone.reply(answer, wait)
+    await this.board.find(card)
+  }
+
+  async save(says, name, card, wait) {
+    this.board.forget()
+    const bubble = await this.phone.paste(says, wait)
+    await wait(500)
     await this.land(bubble, this.board, name, card)
-    await wait(120)
     this.phone.love(bubble)
-  }
-
-  async ask(wait) {
-    await this.phone.type("what was that ramen place?", wait)
-    await wait(300)
-    await this.phone.reply(SAVES.ramen.says, wait)
-    await this.board.find(SAVES.ramen.card)
-  }
-
-  async remind(wait) {
-    const { says, card } = SAVES.reminder
-    const bubble = await this.phone.type(says, wait)
-    await wait(300)
-    await this.land(bubble, this.board, "reminder", card)
-    await this.phone.reply("got it, I’ll ping you friday at 6:00 pm PT", wait)
+    await this.board.find(card)
+    this.saved()
   }
 
   async tour(wait) {
     this.phone.stamp("Today")
     await wait(900)
-    await this.save("ramen", wait)
-    await wait(1100)
-    await this.save("wifi", wait)
-    await wait(1300)
-    await this.ask(wait)
+    await this.ask("what’s the cabin door code?", ["it’s 8812"], "cabin door", wait)
     await wait(2200)
-    this.board.forget()
-    await this.remind(wait)
-    await wait(6000)
+    await this.save(RAMEN, "ramen", "Menya Kou", wait)
+    await wait(2400)
+    await this.ask("what did sam want for their birthday?", ["the green lamp. you saved this one", LAMP], "Dome lamp", wait)
+    await wait(5000)
   }
 
   loopWhileVisible(stage, { before = BEFORE, story = (wait) => this.tour(wait) } = {}) {

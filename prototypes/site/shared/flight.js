@@ -16,7 +16,7 @@ export class Flight {
     const end = board.boxOf(card)
     const { ghost, start } = Flight.lift(bubble)
     const grow = end.width / start.width
-    const middle = `translate(${(end.left - start.left) * 0.5}px, ${(end.top - start.top) * 0.5 - 46}px) scale(${(1 + grow) / 2})`
+    const middle = `translate(${(end.left - start.left) * 0.5}px, ${(end.top - start.top) * 0.5 - 80}px) scale(${Math.max(1.12, (1 + grow) / 2)}) rotate(-4deg)`
     const flight = ghost.animate(
       [
         { transform: "none", opacity: 1 },
@@ -24,9 +24,9 @@ export class Flight {
         { transform: `translate(${end.left - start.left}px, ${end.top - start.top}px) scale(${grow})`, opacity: 1, offset: 0.92 },
         { transform: `translate(${end.left - start.left}px, ${end.top - start.top}px) scale(${grow})`, opacity: 0 },
       ],
-      { duration: 780, easing: "cubic-bezier(.65,0,.2,1)", fill: "forwards" },
+      { duration: 1150, easing: "cubic-bezier(.65,0,.2,1)", fill: "forwards" },
     )
-    setTimeout(() => card.classList.remove("landing"), 640)
+    setTimeout(() => card.classList.remove("landing"), 950)
     await flight.finished
     ghost.remove()
   }

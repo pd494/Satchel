@@ -28,6 +28,9 @@
     poster: row(13, "image", "photo", 30, { title: "Late Set poster", image_ratio: 0.8 }),
     door: row(14, "note", "cabin door code 8812", 34),
     stew: row(15, "link", "https://slowpot.co/short-rib", 38, { title: "Short rib, the lazy way", image_ratio: 1.3 }),
+    gate: row(16, "note", "gate code at dani’s is 4471#", 41),
+    locker: row(17, "note", "gym locker 27, combo 18-4-36", 44),
+    flight: row(18, "note", "flight home is UA 512, lands 9:40pm", 2),
   }
 
   const seeds = {
@@ -35,7 +38,8 @@
     some: ["apartment", "poster", "stretch", "birthday", "kyoto", "lamp", "cafe", "door", "coffee", "paint", "lease", "stew"],
     all: ["apartment", "wifi", "poster", "stretch", "ramen", "kyoto", "lamp", "birthday", "cafe", "coffee", "paint", "door", "lease", "stew"],
   }
-  const seed = seeds[new URLSearchParams(location.search).get("seed")] ?? seeds.all
+  const asked = new URLSearchParams(location.search).get("seed") ?? "all"
+  const seed = seeds[asked] ?? asked.split(",")
 
   let socket
   window.WebSocket = class {
@@ -49,7 +53,7 @@
   }
 
   const answers = {
-    "/api/page": () => ({ public: false, signed_in: true }),
+    "/api/page": () => ({ public: new URLSearchParams(location.search).has("guest"), signed_in: !new URLSearchParams(location.search).has("guest") }),
     "/api/visibility": (body) => ({ public: body.public }),
     "/api/delete": (body) => {
       setTimeout(() => socket.push({ removed: body.id }), 0)

@@ -1,4 +1,4 @@
-const RING = ".found > div { outline: 3px solid #0b84fe; outline-offset: 3px } .landing { opacity: 0 }"
+const RING = ".found > div { outline: 4px solid #0b84fe; outline-offset: 3px } main:has(.found) button[data-index]:not(.found) { opacity: .3 } button[data-index] { transition: opacity .25s } .landing { opacity: 0 !important }"
 
 export class Board {
   constructor(host, { width = 1040, seed = "some" } = {}) {
@@ -62,6 +62,7 @@ export class Board {
 
   async find(text) {
     this.forget()
+    for (let tries = 0; !this.scroller && tries < 30; tries++) await new Promise((resolve) => setTimeout(resolve, 50))
     let card = this.card(text)
     if (!card) this.scroller.scrollTo({ top: this.scroller.scrollHeight, behavior: "smooth" })
     for (let tries = 0; !card && tries < 30; tries++) {
