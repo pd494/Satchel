@@ -5,10 +5,10 @@
 h1{font-size:clamp(44px,5.4vw,72px);font-weight:750;line-height:.96;letter-spacing:-.045em}
 .copy .sub{max-width:64ch;margin:12px 0 14px;font-size:18px;line-height:1.400}
 .copy .join-note{margin-top:6px}
-.scene{display:flex;gap:48px;align-items:center;justify-content:center;width:min(1200px,100%);margin:20px auto 0}
-.scene .phone{flex:none;z-index:2}
-.stage{position:relative;flex:1;min-width:0;max-width:820px}
-.stage .window{height:calc(var(--phone)*2.007 - 24px);box-shadow:0 30px 60px -16px rgba(0,20,70,.5)}
+.scene{display:flex;align-items:flex-start;justify-content:center;width:min(1160px,100%);margin:24px auto 0}
+.scene .phone{flex:none;order:2;z-index:4;margin-left:-120px}
+.stage{position:relative;flex:1;min-width:0;max-width:920px;margin-top:40px}
+.stage .window{height:calc(var(--phone)*2.007 - 64px);box-shadow:0 30px 60px -16px rgba(0,20,70,.5)}
 .stage .window-view{height:calc(100% - 40px)}
 .saved{position:absolute;left:50%;bottom:22px;z-index:3;padding:12px 22px;border-radius:99px;background:#0c0c0d;color:#fff;font-size:17px;font-weight:600;white-space:nowrap;box-shadow:0 12px 30px -8px rgba(0,0,0,.5);opacity:0;transform:translate(-50%,12px);transition:opacity .25s,transform .25s;pointer-events:none}
 .saved.on{opacity:1;transform:translate(-50%,0)}
@@ -31,7 +31,7 @@ h1{font-size:clamp(44px,5.4vw,72px);font-weight:750;line-height:.96;letter-spaci
 .end h2{margin-bottom:30px}
 @media(max-width:899px){:root{--phone:min(270px,70vw)}
 .hero{padding:36px 14px 40px}.copy .sub{font-size:17px}
-.scene{flex-direction:column-reverse;gap:0;margin-top:24px}.stage{width:100%;flex:none}.stage .window{height:320px}.scene .phone{margin-top:-36px}.saved{bottom:48px;font-size:15px}
+.scene{flex-direction:column-reverse;align-items:center;margin-top:24px}.stage{width:100%;flex:none;margin-top:0}.stage .window{height:320px}.scene .phone{order:0;margin:-60px 0 0}.saved{bottom:48px;font-size:15px}
 .under{padding:80px 14px 0}.grid{grid-template-columns:minmax(0,1fr)}.tile,.wide{height:520px;padding:24px 18px 0}.tile h3{font-size:23px}}
 </style></head><body>
 <section class="hero"><div class="copy"><h1>Toss it in the satchel.</h1><p class="sub">Text a link, a photo, or a thought. It lands on your page, ready when you ask.</p><form class="join"><input type="email" name="email" placeholder="Your email" aria-label="Your email" autocomplete="email" required><button>Join the waitlist</button></form><p class="join-note" role="status">Coming soon to iMessage. No app to install.</p></div>
