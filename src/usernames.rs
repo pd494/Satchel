@@ -3,6 +3,8 @@ use worker::{Env, Result};
 pub const RESERVED_SUBDOMAINS: [&str; 9] = [
     "api", "dev", "webhook", "www", "app", "my", "mail", "admin", "help",
 ];
+/// `*-staging.textsatchel.com` goes to the staging Worker.
+const STAGING_SUFFIX: &str = "-staging";
 const BINDING: &str = "USERNAMES";
 
 pub struct Usernames;
@@ -15,6 +17,7 @@ impl Usernames {
             && name.chars().all(allowed)
             && !name.starts_with('-')
             && !name.ends_with('-')
+            && !name.ends_with(STAGING_SUFFIX)
             && !RESERVED_SUBDOMAINS.contains(&name.as_str());
         if valid {
             Some(name)

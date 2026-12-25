@@ -75,6 +75,15 @@ export class Queries {
     },
   })
 
+  static readonly apps = queryOptions({ queryKey: ["apps"], queryFn: Api.apps, staleTime: 0 })
+  static readonly disconnectApp = mutationOptions({
+    mutationFn: Api.disconnectApp,
+    onSuccess: () => Queries.client.invalidateQueries({ queryKey: Queries.apps.queryKey }),
+  })
+  static readonly accessRequest = queryOptions({ queryKey: ["access-request"], queryFn: Api.accessRequest })
+  /** The app's URL takes the user back to it. */
+  static readonly allowApp = mutationOptions({ mutationFn: Api.allowApp, onSuccess: (url) => location.assign(url) })
+
   private static async reconnect() {
     const access = await Queries.client.fetchQuery({ ...Queries.access, staleTime: 0 })
     if (access.status === "found" && access.canView) {

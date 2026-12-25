@@ -226,7 +226,8 @@ impl Satchel {
 
     // --- Search ----------------------------------------------------------------------------------
 
-    pub(super) async fn search(&self, search: &Search, before_turn: Turn) -> Result<ToolResult> {
+    /// A connected app sends no `turn`, and gets saved items but no chat.
+    pub(super) async fn search(&self, search: &Search, turn: Option<Turn>) -> Result<ToolResult> {
         let zone = self.time_zone()?.unwrap_or(TimeZone::UTC);
         let (after, before) = match search.bounds(&zone) {
             Ok(bounds) => bounds,
@@ -240,7 +241,10 @@ impl Satchel {
         if !matching_saved.is_empty() {
             found.push(format!("Saved items:\n{}", matching_saved.join("\n")));
         }
-        let matching_chat = self.search_chat(query, after, before, before_turn, &zone)?;
+        let matching_chat = match turn {
+            Some(turn) => self.search_chat(query, after, before, turn, &zone)?,
+            None => Vec::new(),
+        };
         if !matching_chat.is_empty() {
             found.push(format!("Past chat:\n{}", matching_chat.join("\n")));
         }

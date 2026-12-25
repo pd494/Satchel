@@ -96,9 +96,7 @@ impl Satchel {
     }
 
     pub(super) fn new_token(&self, kind: Token) -> Result<String> {
-        let mut random = vec![0u8; kind.bytes()];
-        getrandom::getrandom(&mut random).map_err(|error| Error::RustError(error.to_string()))?;
-        let token = URL_SAFE_NO_PAD.encode(random);
+        let token = Self::random_token(kind.bytes())?;
         let table = kind.table();
         let expired_query = format!("DELETE FROM {table} WHERE expires_at <= unixepoch()");
         self.sql.exec(&expired_query, None)?;
@@ -112,6 +110,17 @@ impl Satchel {
             ]),
         )?;
         Ok(token)
+    }
+
+    /// Runs `query` and returns its rows.
+    pub(super) fn rows(&self, query: &str, bindings: Vec<SqlStorageValue>) -> Result<Vec<Value>> {
+        self.sql.exec(query, Some(bindings))?.to_array()
+    }
+
+    pub(super) fn random_token(bytes: usize) -> Result<String> {
+        let mut random = vec![0u8; bytes];
+        getrandom::getrandom(&mut random).map_err(|error| Error::RustError(error.to_string()))?;
+        Ok(URL_SAFE_NO_PAD.encode(random))
     }
 
     pub(super) fn hash(token: &str) -> String {

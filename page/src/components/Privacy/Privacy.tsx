@@ -12,8 +12,8 @@ const CHOICES = [
   { isPublic: true, name: "Public", note: "Anyone with the link" },
 ] as const
 
-const GROUP_CLASS = "overflow-hidden rounded-[13px] bg-white"
-const HEADING_CLASS = "mx-4 mt-5 mb-[7px] text-[11.5px] tracking-[.04em] text-gray uppercase"
+export const GROUP_CLASS = "overflow-hidden rounded-[13px] bg-white"
+export const HEADING_CLASS = "mx-4 mt-5 mb-[7px] text-[11.5px] tracking-[.04em] text-gray uppercase"
 
 export function Privacy({ desktop, isPublic }: { desktop: boolean; isPublic: boolean }) {
   const [open, setOpen] = useState(false)
@@ -66,7 +66,7 @@ export function Privacy({ desktop, isPublic }: { desktop: boolean; isPublic: boo
         <p className="mx-4 mt-[7px] text-[12px] text-gray">Visitors can look, but they cannot change anything.</p>
         <h3 className={HEADING_CLASS}>Your link</h3>
         <div className={`${GROUP_CLASS} flex h-11 items-center gap-[11px] px-[13px] text-[15px]`}>
-          <Link size={17} className="text-gray" aria-hidden />
+          <Link size={17} className="flex-none text-gray" aria-hidden />
           <span className="min-w-0 flex-1 truncate">{Page.LINK}</span>
           <button className="rounded-[13px] bg-blue/12 px-3 py-[5px] text-[13px] font-semibold text-blue" onClick={copyLink}>
             Copy

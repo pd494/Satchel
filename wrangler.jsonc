@@ -35,5 +35,26 @@
   },
   "build": {
     "command": "npm ci --prefix page && npm run build --prefix page && cargo install -q \"worker-build@^0.8\" && worker-build --release"
+  },
+  "env": {
+    "staging": {
+      "routes": [{ "pattern": "*-staging.textsatchel.com/*", "zone_name": "textsatchel.com" }],
+      "vars": { "PAGE_SUFFIX": "-staging.textsatchel.com", "LINQ_API_KEY": "none" },
+      "durable_objects": {
+        "bindings": [{ "name": "SATCHEL", "class_name": "Satchel" }]
+      },
+      "d1_databases": [
+        {
+          "binding": "USERNAMES",
+          "database_name": "satchel-staging-usernames",
+          "database_id": "e077ed27-a0f8-477e-80b0-b02f3c9c3ce3"
+        }
+      ],
+      "ratelimits": [
+        { "name": "PAGE_LIMIT", "namespace_id": "1002", "simple": { "limit": 60, "period": 60 } }
+      ],
+      "ai": { "binding": "AI" },
+      "images": { "binding": "IMAGES" }
+    }
   }
 }

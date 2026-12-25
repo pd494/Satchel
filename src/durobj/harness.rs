@@ -169,7 +169,7 @@ impl Satchel {
                 Ok(ToolResult::Done("ok".to_string()))
             }
             ToolCall::Remind(remind) => self.remind(remind, message.id),
-            ToolCall::Search(search) => self.search(search, message.turn()).await,
+            ToolCall::Search(search) => self.search(search, Some(message.turn())).await,
             ToolCall::Delete { id, only } => {
                 Ok(match self.delete(*id, *only).await? {
                 Deletion::Deleted => ToolResult::Done(
@@ -247,6 +247,13 @@ impl Satchel {
 
     // --- Tools -----------------------------------------------------------------------------------
 
+    /// Whether the user saved `content`, and not a connected app.
+    fn user_saved(&self, content: &str) -> Result<bool> {
+        let select_query = "SELECT 1 FROM saved WHERE content = ? AND message_id != ? LIMIT 1";
+        let found = self.rows(select_query, vec![content.into(), APP_SAVE_ID.into()])?;
+        Ok(!found.is_empty())
+    }
+
     pub(super) async fn save(
         &self,
         message_id: i64,
@@ -256,6 +263,9 @@ impl Satchel {
         let mut save_result = Vec::new();
         if urls.is_empty() {
             if let Some(user_context) = user_context {
+                if message_id == APP_SAVE_ID && self.user_saved(user_context)? {
+                    return Ok(ToolResult::Done(ALREADY_SAVED.to_string()));
+                }
                 let vector = self
                     .agent
                     .embed(Agent::SAVED_ITEM, user_context, None)
@@ -268,6 +278,10 @@ impl Satchel {
                 let Some(link) = Link::find_all(url).pop() else {
                     return Ok(ToolResult::Error(format!("{url} is not a URL")));
                 };
+                if message_id == APP_SAVE_ID && self.user_saved(link.url.as_str())? {
+                    save_result.push(format!("- {url} ({ALREADY_SAVED})"));
+                    continue;
+                }
                 let media = Media::read(&link.url, user_context, &self.env, &self.agent).await;
                 let vector = self
                     .agent

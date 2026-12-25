@@ -113,7 +113,8 @@ END;
 
 // --- saved ---------------------------------------------------------------------------------------
 
-// `saved`: every saved link, file, and note. A row with `due_at` is a pending reminder.
+// `saved`: every saved link, file, and note. A row with `due_at` is a pending reminder. `message_id`
+// is `APP_SAVE_ID` when a connected app saved it, not a text.
 // +----+------------+-------+----------------+----------------+---------------+--------------+--------+--------+-------------+------------+------------+--------+----------+
 // | id | message_id | media | content        | title          | description   | context      | vector | image  | image_ratio | created_at | due_at     | repeat | until_at |
 // +----+------------+-------+----------------+----------------+---------------+--------------+--------+--------+-------------+------------+------------+--------+----------+
@@ -324,6 +325,39 @@ impl Token {
     }
 }
 
+// --- app_codes and apps --------------------------------------------------------------------------
+
+// `app_codes`: the hash of each one-time code that an app swaps for its tokens, with what the app
+// must send again to use it.
+pub const CREATE_APP_CODES: &str = r#"
+CREATE TABLE IF NOT EXISTS app_codes (
+    code_hash    TEXT PRIMARY KEY,
+    client_id    TEXT NOT NULL,
+    redirect_uri TEXT NOT NULL,
+    challenge    TEXT NOT NULL,
+    expires_at   INTEGER NOT NULL
+) STRICT;
+"#;
+
+// `apps`: each app the user connected, with the hashes of its tokens. `place` is where the app
+// took the user back to. The app picks its own `name`. `seed` makes the next tokens from a refresh
+// token, so an app that repeats a refresh gets the same ones. `used_hash` is the refresh token
+// before this one.
+pub const CREATE_APPS: &str = r#"
+CREATE TABLE IF NOT EXISTS apps (
+    id           INTEGER PRIMARY KEY,
+    client_id    TEXT NOT NULL,
+    name         TEXT NOT NULL,
+    place        TEXT NOT NULL,
+    seed         TEXT NOT NULL,
+    access_hash  TEXT NOT NULL UNIQUE,
+    refresh_hash TEXT NOT NULL UNIQUE,
+    used_hash    TEXT,
+    connected_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    refreshed_at INTEGER NOT NULL DEFAULT (unixepoch())
+) STRICT;
+"#;
+
 // --- summary -------------------------------------------------------------------------------------
 
 // `summary`: one row, the compaction summary of every turn up to `through`.
@@ -349,7 +383,7 @@ pub struct Summary {
 
 // --- Schema --------------------------------------------------------------------------------------
 
-pub const SCHEMA: [&str; 8] = [
+pub const SCHEMA: [&str; 10] = [
     CREATE_MESSAGES,
     CREATE_CHAT,
     CREATE_MESSAGES_FTS,
@@ -357,5 +391,7 @@ pub const SCHEMA: [&str; 8] = [
     CREATE_SETTINGS,
     CREATE_SIGN_IN_TOKENS,
     CREATE_SESSIONS,
+    CREATE_APP_CODES,
+    CREATE_APPS,
     CREATE_SUMMARY,
 ];

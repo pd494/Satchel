@@ -3,21 +3,23 @@ use crate::linq::{LinqClient, Part};
 use crate::media::{Kind, Link, Media};
 use crate::tools::{Only, Remind, Search, Tapback, ToolCall, ToolResult};
 use crate::usernames::Usernames;
-use crate::{EVENT_ID_HEADER, PAGE_DOMAIN, SPACE_ID_HEADER, SWIPED_ON_HEADER};
+use crate::{page_suffix, EVENT_ID_HEADER, SPACE_ID_HEADER, SWIPED_ON_HEADER};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use jiff::{tz::TimeZone, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use worker::{
     console_error, durable_object, DurableObject, Env, Error, Method, Request, Response, Result,
-    SqlStorage, State, WebSocket, WebSocketIncomingMessage, WebSocketPair,
+    SqlStorage, SqlStorageValue, State, Url, WebSocket, WebSocketIncomingMessage, WebSocketPair,
 };
 
+mod apps;
 mod context;
 mod harness;
+mod mcp;
 mod reply;
 pub mod schema;
 mod storage;
@@ -53,6 +55,11 @@ impl DurableObject for Satchel {
     async fn fetch(&self, req: Request) -> Result<Response> {
         let path = req.path();
         match (req.method(), path.as_str()) {
+            (Method::Get, "/api/apps")
+            | (
+                Method::Post,
+                "/api/visibility" | "/api/delete" | "/api/apps/allow" | "/api/apps/disconnect",
+            ) if !self.signed_in(&req)? => Self::error(401, "Sign in first."),
             (Method::Get, image) if image.starts_with("/api/images/") => {
                 self.image(&req, &image["/api/images/".len()..])
             }
@@ -62,6 +69,15 @@ impl DurableObject for Satchel {
             (Method::Post, "/api/sign-in") => self.sign_in(req).await,
             (Method::Post, "/api/visibility") => self.set_visibility(req).await,
             (Method::Post, "/api/delete") => self.delete_from_page(req).await,
+            (Method::Get, "/api/apps") => self.apps(),
+            (Method::Post, "/api/apps/request" | "/api/apps/allow") => self.answer_app(req).await,
+            (Method::Post, "/api/apps/disconnect") => self.disconnect_app(req).await,
+            (Method::Post, "/oauth/token") => self.issue_tokens(req).await,
+            (_, "/mcp") => self.mcp(req).await,
+            // Only `Api::staging_sign_in` sends this. The username is the query.
+            (Method::Get, "/staging/sign-in") => {
+                Response::ok(self.page_link(req.url()?.query().unwrap_or_default())?)
+            }
             _ => Response::error("not found", 404),
         }
     }
@@ -162,8 +178,7 @@ impl Satchel {
             .exec(delete_query, Some(vec![Self::hash(&sign_in.token).into()]))?
             .to_array()?;
         if used.is_empty() {
-            let expired = json!({ "error": "This sign-in link expired or was already used." });
-            return Ok(Self::json(expired)?.with_status(401));
+            return Self::error(401, "This sign-in link expired or was already used.");
         }
         let session = self.new_token(Token::Session)?;
         let max_age = Token::Session.lifetime_seconds();
@@ -176,9 +191,6 @@ impl Satchel {
     }
 
     async fn set_visibility(&self, mut req: Request) -> Result<Response> {
-        if !self.signed_in(&req)? {
-            return Ok(Self::json(json!({ "error": "Sign in first." }))?.with_status(401));
-        }
         let Ok(visibility) = req.json::<Visibility>().await else {
             return Response::error("bad request", 400);
         };
@@ -193,9 +205,6 @@ impl Satchel {
     }
 
     async fn delete_from_page(&self, mut req: Request) -> Result<Response> {
-        if !self.signed_in(&req)? {
-            return Ok(Self::json(json!({ "error": "Sign in first." }))?.with_status(401));
-        }
         let Ok(request) = req.json::<DeleteRequest>().await else {
             return Response::error("bad request", 400);
         };
@@ -299,6 +308,10 @@ impl Satchel {
         Ok(None)
     }
 
+    fn error(status: u16, error: &str) -> Result<Response> {
+        Ok(Self::json(json!({ "error": error }))?.with_status(status))
+    }
+
     fn json(body: serde_json::Value) -> Result<Response> {
         let mut response = Response::from_json(&body)?;
         response.headers_mut().set("cache-control", "no-store")?;
@@ -383,6 +396,18 @@ const SPACE_ID_KEY: &str = "space_id";
 const SESSION_COOKIE: &str = "__Host-session";
 
 const PAGE_SIZE: i64 = 200;
+
+/// The `message_id` of what a connected app saves. No text has it, because their ids start at 1.
+const APP_SAVE_ID: i64 = 0;
+const ALREADY_SAVED: &str = "the user already saved this, so it is unchanged";
+const TOKEN_BYTES: usize = 32;
+/// An app swaps its one-time code right after the user taps Allow.
+const APP_CODE_SECONDS: i64 = 5 * 60;
+const APP_ACCESS_SECONDS: i64 = 60 * 60;
+/// An app that loses the answer to a refresh, or sends two at once, can repeat it for this long.
+const APP_REPEAT_SECONDS: i64 = 60;
+/// An app that does not come back for this long must ask again.
+const APP_IDLE_SECONDS: i64 = 90 * 24 * 60 * 60;
 
 const MAX_IMAGE_BYTES: usize = 1_000_000;
 

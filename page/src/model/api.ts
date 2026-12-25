@@ -13,6 +13,12 @@ export class Api {
   private static readonly VISIBILITY = v.object({ public: v.boolean() })
   private static readonly DELETION = v.object({ deletion: v.picklist(["deleted", "missing"]) })
 
+  private static readonly APP = v.object({ id: v.number(), name: v.string(), place: v.string(), connected_at: v.number() })
+  private static readonly ACCESS_REQUEST = v.union([
+    v.object({ name: v.string(), place: v.string(), deny_url: v.string() }),
+    v.object({ error: v.string() }),
+  ])
+
   static async page(): Promise<Access> {
     const response = await fetch("/api/page", { cache: "no-store" })
     if (response.status === 404) return { status: "missing" }
@@ -39,6 +45,31 @@ export class Api {
     const response = await Api.post("/api/delete", { id })
     if (response.status === 401) return "signed-out"
     return v.parse(Api.DELETION, await Api.json(response)).deletion
+  }
+
+  static async apps() {
+    const response = await fetch("/api/apps", { cache: "no-store" })
+    return v.parse(v.object({ apps: v.array(Api.APP) }), await Api.json(response)).apps
+  }
+
+  static async disconnectApp(id: number) {
+    await Api.json(await Api.post("/api/apps/disconnect", { id }))
+  }
+
+  /** What the app that opened `/connect` asks for, or the error in its link. The link's query is its request. */
+  static async accessRequest() {
+    const response = await Api.post("/api/apps/request", Api.query())
+    return v.parse(Api.ACCESS_REQUEST, response.status === 400 ? await response.json() : await Api.json(response))
+  }
+
+  /** Allows the app. Returns the URL that takes the user back to it. */
+  static async allowApp() {
+    const response = await Api.post("/api/apps/allow", Api.query())
+    return v.parse(v.object({ url: v.string() }), await Api.json(response)).url
+  }
+
+  private static query() {
+    return Object.fromEntries(new URLSearchParams(location.search))
   }
 
   static items() {
