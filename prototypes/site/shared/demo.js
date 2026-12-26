@@ -2,7 +2,7 @@ import { Board } from "./board.js"
 import { Flight } from "./flight.js"
 import { Phone } from "./phone.js"
 
-export const BEFORE = ["door", "apartment", "lamp", "stretch", "birthday", "kyoto", "poster", "cafe", "coffee", "paint", "lease", "stew"]
+export const BEFORE = ["birthday", "apartment", "lamp", "door", "stretch", "kyoto", "poster", "cafe", "coffee", "paint", "lease", "stew"]
 
 const link = (id, title, domain) => ({ image: `/api/images/${id}`, title, domain })
 
@@ -17,12 +17,13 @@ export class Demo {
     this.saved = saved
   }
 
-  async ask(question, answers, card, wait) {
+  async ask(question, answers, card, wait, query = "") {
     this.board.forget()
     await this.phone.type(question, wait)
     await wait(300)
     for (const answer of answers) await this.phone.reply(answer, wait)
-    await this.board.find(card)
+    this.board.search(query)
+    await this.board.find(...[card].flat())
   }
 
   async save(says, name, card, wait) {
@@ -42,7 +43,7 @@ export class Demo {
     await wait(2200)
     await this.save(RAMEN, "ramen", "Menya Kou", wait)
     await wait(2400)
-    await this.ask("what did sam want for their birthday?", ["the green lamp. you saved this one", LAMP], "Dome lamp", wait)
+    await this.ask("what did sam want for their birthday?", ["the green lamp. you saved this one", LAMP], ["sam’s birthday", "Dome lamp"], wait, "lamp")
     await wait(5000)
   }
 

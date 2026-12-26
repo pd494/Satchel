@@ -1,4 +1,4 @@
-const RING = ".found > div { outline: 4px solid #0b84fe; outline-offset: 3px } main:has(.found) button[data-index]:not(.found) { opacity: .3 } button[data-index] { transition: opacity .25s } .landing { opacity: 0 !important }"
+const RING = "header ~ div > div { margin-top: 8px } .found > div { outline: 4px solid #0b84fe; outline-offset: 3px } main:has(.found) button[data-index]:not(.found) { opacity: .3 } button[data-index] { transition: opacity .25s } .landing { opacity: 0 !important }"
 
 export class Board {
   constructor(host, { width = 1040, seed = "some" } = {}) {
@@ -48,7 +48,15 @@ export class Board {
     return this.page.querySelector("header ~ div")
   }
 
+  search(text) {
+    const field = this.page.querySelector('input[type="search"]')
+    if (!field || field.value === text) return
+    Object.getOwnPropertyDescriptor(this.frame.contentWindow.HTMLInputElement.prototype, "value").set.call(field, text)
+    field.dispatchEvent(new this.frame.contentWindow.Event("input", { bubbles: true }))
+  }
+
   forget() {
+    this.search("")
     this.scroller?.scrollTo({ top: 0 })
     for (const card of this.page.querySelectorAll(".found")) card.classList.remove("found")
   }
@@ -60,21 +68,19 @@ export class Board {
     return null
   }
 
-  async find(text) {
-    this.forget()
+  async find(...texts) {
     for (let tries = 0; !this.scroller && tries < 30; tries++) await new Promise((resolve) => setTimeout(resolve, 50))
-    let card = this.card(text)
-    if (!card) this.scroller.scrollTo({ top: this.scroller.scrollHeight, behavior: "smooth" })
-    for (let tries = 0; !card && tries < 30; tries++) {
+    if (!this.card(texts[0])) this.scroller.scrollTo({ top: this.scroller.scrollHeight, behavior: "smooth" })
+    for (let tries = 0; !texts.every((text) => this.card(text)) && tries < 30; tries++) {
       await new Promise((resolve) => setTimeout(resolve, 50))
-      card = this.card(text)
     }
-    if (!card) return
-    card.classList.add("found")
-    const box = card.getBoundingClientRect()
+    const cards = texts.map((text) => this.card(text)).filter(Boolean)
+    if (!cards.length) return
+    for (const card of cards) card.classList.add("found")
+    const boxes = cards.map((card) => card.getBoundingClientRect())
     const list = this.scroller.getBoundingClientRect()
-    if (box.bottom <= list.bottom) return
-    this.scroller.scrollBy({ top: box.top - list.top - (list.height - box.height) / 2, behavior: "smooth" })
+    if (cards.length === 1 && boxes[0].bottom <= list.bottom) return
+    this.scroller.scrollBy({ top: Math.min(...boxes.map((box) => box.top)) - list.top - 8, behavior: "smooth" })
   }
 
   boxOf(card) {
