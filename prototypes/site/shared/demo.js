@@ -2,7 +2,7 @@ import { Board } from "./board.js"
 import { Flight } from "./flight.js"
 import { Phone } from "./phone.js"
 
-export const BEFORE = ["birthday", "apartment", "lamp", "door", "stretch", "kyoto", "poster", "cafe", "coffee", "paint", "lease", "stew"]
+export const BEFORE = ["door", "birthday", "apartment", "lamp", "stretch", "kyoto", "poster", "cafe", "coffee", "paint", "lease", "stew"]
 
 const link = (id, title, domain) => ({ image: `/api/images/${id}`, title, domain })
 
