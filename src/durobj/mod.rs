@@ -1,5 +1,5 @@
 use crate::agent::Agent;
-use crate::linq::{LinqClient, Part};
+use crate::linq::{InboundMessage, LinqClient, Part};
 use crate::media::{Kind, Link, Media};
 use crate::tools::{Only, Remind, Search, Tapback, ToolCall, ToolResult};
 use crate::usernames::Usernames;
@@ -9,6 +9,7 @@ use jiff::{tz::TimeZone, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::time::Duration;
 use worker::{
@@ -33,6 +34,8 @@ pub struct Satchel {
     agent: Agent,
     linq: LinqClient,
     env: Env,
+    /// Counts the resets, so that a reply in progress does not write the erased data back.
+    resets: Cell<u32>,
 }
 
 impl DurableObject for Satchel {
@@ -47,6 +50,7 @@ impl DurableObject for Satchel {
             linq: LinqClient::from_env(&env).expect("linq setup"),
             state,
             env,
+            resets: Cell::new(0),
         }
     }
 
@@ -120,15 +124,36 @@ impl Satchel {
             .get(SPACE_ID_HEADER)?
             .ok_or_else(|| Error::RustError(format!("missing {SPACE_ID_HEADER}")))?;
 
+        // Linq can deliver a text more than once. A second "reset" must not erase what came after.
+        let is_new = !self.has_message(&event_id)?;
         let storage = self.state.storage();
-        if text.trim().eq_ignore_ascii_case("reset") {
+        let today = Timestamp::now().as_second() / (24 * 60 * 60);
+        let texts_today = match storage.get::<(i64, u32)>(TEXTS_TODAY_KEY).await? {
+            Some((day, texts)) if day == today => texts + u32::from(is_new),
+            _ => 1,
+        };
+        if is_new && texts_today > MAX_TEXTS_PER_DAY {
+            storage.put(TEXTS_TODAY_KEY, (today, texts_today)).await?;
+            if texts_today == MAX_TEXTS_PER_DAY + 1 {
+                let notice = Part::Text(TOO_MANY_TEXTS.to_string());
+                self.linq.send(&space_id, &event_id, notice, None).await?;
+            }
+            return Response::ok("ok");
+        }
+
+        if is_new && InboundMessage::is_reset(&text) {
+            self.resets.set(self.resets.get() + 1);
             Usernames::release(&self.env, &self.user_do_id()).await?;
             storage.delete_all().await?;
             for create in SCHEMA {
                 storage.sql().exec(create, None)?;
             }
+            // A run that started again while the wipe waited read the erased chat. Stop it too.
+            self.resets.set(self.resets.get() + 1);
             self.close_connections();
         }
+        // A reset does not clear the count.
+        storage.put(TEXTS_TODAY_KEY, (today, texts_today)).await?;
 
         let thread = match req.headers().get(SWIPED_ON_HEADER)? {
             Some(swiped_on) => Some(self.linq.thread(&swiped_on, &event_id).await?),
@@ -223,7 +248,10 @@ impl Satchel {
             WHERE due_at IS NOT NULL OR vector IS NOT NULL \
             ORDER BY created_at DESC, id DESC LIMIT {PAGE_SIZE}"
         );
-        let items: Vec<Saved> = self.sql.exec(&select_query, None)?.to_array()?;
+        let mut items: Vec<Saved> = self.sql.exec(&select_query, None)?.to_array()?;
+        if !self.signed_in(req)? {
+            items = items.into_iter().map(Saved::for_visitor).collect();
+        }
         let pair = WebSocketPair::new()?;
         self.state.accept_web_socket(&pair.server);
         if let Some(session) = Self::session(req)? {
@@ -240,7 +268,8 @@ impl Satchel {
         let Ok(id) = id.parse::<i64>() else {
             return Response::error("not found", 404);
         };
-        let select_query = "SELECT image FROM saved WHERE id = ?";
+        let select_query = "SELECT image FROM saved \
+            WHERE id = ? AND (due_at IS NOT NULL OR vector IS NOT NULL)";
         let mut rows: Vec<Image> = self
             .sql
             .exec(select_query, Some(vec![id.into()]))?
@@ -256,14 +285,20 @@ impl Satchel {
 
     fn send_to_connections(&self, message: PageUpdate) {
         let public = self.page_is_public().unwrap_or(false);
+        let visitor_message = match &message {
+            PageUpdate::Item(row) => PageUpdate::Item(row.clone().for_visitor()),
+            PageUpdate::Removed(id) => PageUpdate::Removed(*id),
+        };
         for socket in self.state.get_websockets() {
             let session: Option<String> = socket.deserialize_attachment().unwrap_or(None);
             let signed_in = match session {
                 Some(session) => self.has_session(&session).unwrap_or(false),
                 None => false,
             };
-            if public || signed_in {
+            if signed_in {
                 let _ = socket.send(&message);
+            } else if public {
+                let _ = socket.send(&visitor_message);
             } else {
                 let _ = socket.close(Some(1000), Some("access changed"));
             }
@@ -287,13 +322,14 @@ impl Satchel {
         }
     }
 
+    /// The hash of the request's session token.
     fn session(req: &Request) -> Result<Option<String>> {
         let Some(cookies) = req.headers().get("cookie")? else {
             return Ok(None);
         };
         for cookie in cookies.split(';') {
             if let Some(session) = cookie.trim().strip_prefix(&format!("{SESSION_COOKIE}=")) {
-                return Ok(Some(session.to_string()));
+                return Ok(Some(Self::hash(session)));
             }
         }
         Ok(None)
@@ -403,6 +439,22 @@ const KEEP_RECENT: usize = 10;
 const SORRY: &str = "I couldn't save that. Send it again if you want it saved.";
 
 const REMINDER_EVENT_PREFIX: &str = "reminder:";
+
+/// Storage key for the day and the number of texts the user sent on it.
+const TEXTS_TODAY_KEY: &str = "texts_today";
+
+/// Each text can start several paid model calls.
+const MAX_TEXTS_PER_DAY: u32 = 500;
+
+const TOO_MANY_TEXTS: &str =
+    "That's a lot of texts for one day! I can't read any more until tomorrow.";
+
+const MAX_URLS_PER_SAVE: usize = 20;
+
+const MAX_REMINDERS: i64 = 100;
+
+/// A shorter item's text also turns up in unrelated messages.
+const MIN_MATCHED_CHARS: usize = 4;
 
 /// Starts the text of a due reminder. Satchel stores it as a user message.
 const REMINDER_DUE: &str = "Reminder due: ";

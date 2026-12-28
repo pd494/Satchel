@@ -143,7 +143,7 @@ CREATE TABLE IF NOT EXISTS saved (
 CREATE INDEX IF NOT EXISTS saved_due ON saved (due_at) WHERE due_at IS NOT NULL;
 "#;
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Saved {
     pub id: i64,
     #[serde(skip_serializing)]
@@ -160,6 +160,23 @@ pub struct Saved {
     /// Little-endian `f32` bytes from `Agent::embed`.
     #[serde(skip_serializing, deserialize_with = "serde_bytes::deserialize")]
     pub vector: Option<Vec<u8>>,
+}
+
+impl Saved {
+    /// The row as someone who is not signed in gets it from a public page: without what the page
+    /// does not show, such as the URL of the original file and the phone numbers of a contact.
+    pub fn for_visitor(mut self) -> Self {
+        if !matches!(self.media.as_str(), "link" | "note") {
+            self.content = self.content.rsplit('/').next().unwrap_or_default().into();
+        }
+        if matches!(
+            self.media.as_str(),
+            "contact" | "location" | "file" | "video"
+        ) {
+            self.description = None;
+        }
+        self
+    }
 }
 
 #[derive(Deserialize)]

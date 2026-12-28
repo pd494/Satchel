@@ -15,7 +15,7 @@ use wildmatch::WildMatch;
 use worker::js_sys::{decode_uri_component, Promise, Reflect, Uint8Array, JSON};
 use worker::wasm_bindgen_futures::JsFuture;
 use worker::web_sys::{AbortSignal, Headers, ReadableStream, RequestInit, Response};
-use worker::{console_error, Env, Result, Url};
+use worker::{console_error, ByteStream, Env, Result, Url};
 
 #[wasm_bindgen]
 extern "C" {
@@ -41,6 +41,9 @@ const OEMBED_REGISTRY: &str = "https://oembed.com/providers.json";
 const INSTAGRAM_OEMBED: &str = "https://www.instagram.com/api/v1/oembed/";
 const MAX_BYTES: usize = 10_000_000;
 const TIMEOUT_MS: u32 = 10_000;
+/// The most characters stored of an item's search text, and of a title that a page or file sets.
+const MAX_TEXT_CHARS: usize = 20_000;
+const MAX_TITLE_CHARS: usize = 300;
 
 pub enum Kind {
     Link,
@@ -58,6 +61,15 @@ impl Kind {
         let Ok(url) = Url::parse(url) else {
             return Kind::Link;
         };
+        // Satchel sends these files by the attachment id in the path. On any other host, the path
+        // is whatever the sender typed.
+        let from_linq = url.scheme() == "https"
+            && url
+                .host_str()
+                .is_some_and(|host| host == "linqapp.com" || host.ends_with(".linqapp.com"));
+        if !from_linq {
+            return Kind::Link;
+        }
         let filename = url
             .path()
             .strip_prefix("/attachments/partners/")
@@ -132,10 +144,17 @@ impl Media {
             image_or_video: None,
         };
         if let Err(error) = media.fetch(url, env, agent).await {
-            console_error!("read {url} failed: {error}");
+            console_error!("read {:?} failed: {error}", url.host_str());
             if !media.kind.is_file() {
                 let _ = media.page(url, &[], env).await;
             }
+        }
+        media.text = media.text.chars().take(MAX_TEXT_CHARS).collect();
+        // The title of a voice memo is its transcript.
+        if !matches!(media.kind, Kind::Voice) {
+            media.title = media
+                .title
+                .map(|title| title.chars().take(MAX_TITLE_CHARS).collect());
         }
         let name = url.as_str().rsplit('/').next().unwrap_or_default();
         let raw = if media.kind.is_file() {
@@ -337,6 +356,9 @@ impl Media {
     }
 
     async fn get(url: &str) -> Result<(String, String, Vec<u8>)> {
+        if !url.starts_with("https://") && !url.starts_with("http://") {
+            return Err("only http and https URLs are read".into());
+        }
         let headers = Headers::new()?;
         headers.set("User-Agent", USER_AGENT)?;
         let init = RequestInit::new();
@@ -349,13 +371,15 @@ impl Media {
         let length = headers.get("content-length")?;
         let length = length.and_then(|n| n.parse::<usize>().ok());
         if !response.ok() || length > Some(MAX_BYTES) {
-            return Err(format!("{url} returned {} ({length:?} bytes)", response.status()).into());
+            return Err(format!("http {} ({length:?} bytes)", response.status()).into());
         }
         let mime = headers.get("content-type")?.unwrap_or_default();
-        let bytes = Uint8Array::new(&JsFuture::from(response.array_buffer()?).await?);
-        if bytes.length() as usize > MAX_BYTES {
-            return Err(format!("{url} is over {MAX_BYTES} bytes").into());
-        }
-        Ok((response.url(), mime, bytes.to_vec()))
+        let bytes = match response.body() {
+            Some(body) => crate::read_up_to(ByteStream::from(body), MAX_BYTES)
+                .await?
+                .ok_or_else(|| format!("the body is over {MAX_BYTES} bytes"))?,
+            None => Vec::new(),
+        };
+        Ok((response.url(), mime, bytes))
     }
 }

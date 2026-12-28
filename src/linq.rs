@@ -7,7 +7,7 @@ use subtle::ConstantTimeEq;
 use worker::{Date, Env, Error, Fetch, Headers, Method, Request, RequestInit, Response, Result};
 
 const API: &str = "https://api.linqapp.com/api/partner/v3";
-const MAX_WEBHOOK_BYTES: u64 = 1_000_000;
+const MAX_WEBHOOK_BYTES: usize = 1_000_000;
 const TIMESTAMP_TOLERANCE_SECS: u64 = 300;
 
 pub enum LinqRequestOutcome {
@@ -157,15 +157,6 @@ impl LinqWebhook {
         let (Some(id), Some(timestamp), Some(signature)) = (id, timestamp, signature) else {
             return Ok(LinqRequestOutcome::BadSignature);
         };
-        let length = req.headers().get("content-length")?;
-        let length = length
-            .and_then(|length| length.parse::<u64>().ok())
-            .unwrap_or(0);
-        if length > MAX_WEBHOOK_BYTES {
-            return Ok(LinqRequestOutcome::TooLarge);
-        }
-        let body = req.text().await?;
-
         let Ok(sent_at) = timestamp.parse::<i64>() else {
             return Ok(LinqRequestOutcome::BadSignature);
         };
@@ -173,6 +164,12 @@ impl LinqWebhook {
         if now.abs_diff(sent_at) > TIMESTAMP_TOLERANCE_SECS {
             return Ok(LinqRequestOutcome::BadSignature);
         }
+        let Ok(body) = req.stream() else {
+            return Ok(LinqRequestOutcome::BadSignature);
+        };
+        let Some(body) = crate::read_up_to(body, MAX_WEBHOOK_BYTES).await? else {
+            return Ok(LinqRequestOutcome::TooLarge);
+        };
         let secret = env.secret("LINQ_WEBHOOK_SECRET")?.to_string();
         let key = BASE64
             .decode(secret.trim_start_matches("whsec_"))
@@ -180,7 +177,8 @@ impl LinqWebhook {
         let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(&key) else {
             return Ok(LinqRequestOutcome::BadSignature);
         };
-        mac.update(format!("{id}.{timestamp}.{body}").as_bytes());
+        mac.update(format!("{id}.{timestamp}.").as_bytes());
+        mac.update(&body);
         let expected = BASE64.encode(mac.finalize().into_bytes());
         let mut signed = false;
         for sent in signature.split(' ') {
@@ -202,14 +200,18 @@ impl LinqWebhook {
 }
 
 impl InboundMessage {
-    fn parse(body: &str) -> Option<Self> {
-        let payload: Value = serde_json::from_str(body).ok()?;
+    fn parse(body: &[u8]) -> Option<Self> {
+        let payload: Value = serde_json::from_slice(body).ok()?;
         let data = &payload["data"];
         if payload["event_type"] != "message.received" || data["chat"]["is_group"] != false {
             return None;
         }
         let text = Self::text(data);
         if text.is_empty() {
+            return None;
+        }
+        // Anyone can forge the sender of an SMS. A forged text must not erase a user's data.
+        if data["service"] == "SMS" && Self::is_reset(&text) {
             return None;
         }
         let field = |path: &str| Some(data.pointer(path)?.as_str()?.to_owned());
@@ -220,6 +222,10 @@ impl InboundMessage {
             event_id: field("/id")?,
             swiped_on: field("/reply_to/message_id"),
         })
+    }
+
+    pub fn is_reset(text: &str) -> bool {
+        text.trim().eq_ignore_ascii_case("reset")
     }
 
     fn text(message: &Value) -> String {
