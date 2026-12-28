@@ -313,6 +313,10 @@ CREATE TABLE IF NOT EXISTS sessions (
 ) STRICT;
 "#;
 
+pub const SHORTEN_OLD_SESSIONS: &str =
+    "UPDATE sessions SET expires_at = unixepoch() + 90 * 24 * 60 * 60 \
+    WHERE expires_at > unixepoch() + 90 * 24 * 60 * 60";
+
 pub enum Token {
     SignIn,
     Session,
@@ -322,7 +326,7 @@ impl Token {
     pub fn lifetime_seconds(&self) -> i64 {
         match self {
             Token::SignIn => 10 * 60,
-            Token::Session => 365 * 24 * 60 * 60,
+            Token::Session => 90 * 24 * 60 * 60,
         }
     }
 
@@ -366,7 +370,7 @@ pub struct Summary {
 
 // --- Schema --------------------------------------------------------------------------------------
 
-pub const SCHEMA: [&str; 8] = [
+pub const SCHEMA: [&str; 9] = [
     CREATE_MESSAGES,
     CREATE_CHAT,
     CREATE_MESSAGES_FTS,
@@ -374,5 +378,6 @@ pub const SCHEMA: [&str; 8] = [
     CREATE_SETTINGS,
     CREATE_SIGN_IN_TOKENS,
     CREATE_SESSIONS,
+    SHORTEN_OLD_SESSIONS,
     CREATE_SUMMARY,
 ];

@@ -28,6 +28,11 @@ export class Api {
     return response?.ok ?? false
   }
 
+  static async signOut() {
+    const response = await Api.post("/api/sign-out", {})
+    if (response.status !== 401) await Api.json(response)
+  }
+
   static async setVisibility(isPublic: boolean): Promise<VisibilityChange> {
     const response = await Api.post("/api/visibility", { public: isPublic })
     if (response.status === 401) return { status: "signed-out" }

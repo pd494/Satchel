@@ -18,6 +18,7 @@ const HEADING_CLASS = "mx-4 mt-5 mb-[7px] text-[11.5px] tracking-[.04em] text-gr
 export function Privacy({ desktop, isPublic }: { desktop: boolean; isPublic: boolean }) {
   const [open, setOpen] = useState(false)
   const visibility = useMutation(Queries.visibility)
+  const signOut = useMutation(Queries.signOut)
 
   function choose(nextIsPublic: boolean) {
     if (nextIsPublic === isPublic) return
@@ -34,6 +35,13 @@ export function Privacy({ desktop, isPublic }: { desktop: boolean; isPublic: boo
       () => toast("Link copied"),
       () => toast("Could not copy the link"),
     )
+  }
+
+  function leave() {
+    signOut.mutate(undefined, {
+      onSuccess: () => toast("Signed out"),
+      onError: () => toast("Could not sign you out. Try again."),
+    })
   }
 
   return (
@@ -72,6 +80,16 @@ export function Privacy({ desktop, isPublic }: { desktop: boolean; isPublic: boo
             Copy
           </button>
         </div>
+        <div className={`${GROUP_CLASS} mt-7`}>
+          <button
+            className="h-11 w-full px-[13px] text-left text-[15px] text-red active:bg-red/10 disabled:opacity-60"
+            disabled={signOut.isPending}
+            onClick={leave}
+          >
+            Sign out on all devices
+          </button>
+        </div>
+        <p className="mx-4 mt-[7px] text-[12px] text-gray">To sign back in, text Satchel “send me my page”.</p>
       </Sheet>
     </>
   )
