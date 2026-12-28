@@ -3,6 +3,7 @@
   "account_id": "75646cd038d25b1b0e4b4545e4c09ef1",
   "main": "build/index.js",
   "compatibility_date": "2026-09-14",
+  "compatibility_flags": ["global_fetch_strictly_public"],
   "routes": [
     { "pattern": "api.textsatchel.com", "custom_domain": true },
     { "pattern": "*.textsatchel.com/*", "zone_name": "textsatchel.com" }
@@ -22,7 +23,8 @@
     }
   ],
   "ratelimits": [
-    { "name": "PAGE_LIMIT", "namespace_id": "1001", "simple": { "limit": 60, "period": 60 } }
+    { "name": "PAGE_LIMIT", "namespace_id": "1001", "simple": { "limit": 60, "period": 60 } },
+    { "name": "PAGE_READ_LIMIT", "namespace_id": "1002", "simple": { "limit": 2000, "period": 60 } }
   ],
   "ai": { "binding": "AI" },
   "images": { "binding": "IMAGES" },
@@ -34,6 +36,7 @@
     "not_found_handling": "single-page-application"
   },
   "build": {
-    "command": "npm ci --prefix page && npm run build --prefix page && cargo install -q \"worker-build@^0.8\" && worker-build --release"
+    // The deploy job sets PREBUILT. It has the Cloudflare token, so it runs no build code.
+    "command": "test -n \"$PREBUILT\" || (npm ci --prefix page && npm run build --prefix page && cargo install -q --locked worker-build@0.8.7 && worker-build --release)"
   }
 }

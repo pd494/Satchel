@@ -1,6 +1,8 @@
 worker.js
 turnstile.js
+ip.js
 wrangler.jsonc
 .dev.vars*
+.env*
 tests/**
 .wrangler/**

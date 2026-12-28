@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { normalizeEmail } from "./email.js";
+import { clientKey } from "./ip.js";
 import { turnstileConfig, verifyTurnstile } from "./turnstile.js";
 
 const MAX_BODY_BYTES = 4096;
@@ -68,9 +69,8 @@ async function handleSignup(request, env, url, ctx) {
 
   // Cloudflare sets this at the edge; X-Forwarded-For is client-controlled.
   const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
-  const allowed = (await env.SIGNUP_IP_LIMIT.limit({ key: `waitlist:${ip}` })).success &&
-    (await env.SIGNUP_TOTAL_LIMIT.limit({ key: "waitlist:total" })).success;
-  if (!allowed) return reply({ error: "rate_limited" }, 429, { "Retry-After": "60" });
+  const limited = () => reply({ error: "rate_limited" }, 429, { "Retry-After": "60" });
+  if (!(await env.SIGNUP_IP_LIMIT.limit({ key: `waitlist:${clientKey(ip)}` })).success) return limited();
 
   const { json, error, status } = await readJson(request);
   if (error) return reply({ error }, status);
@@ -80,6 +80,8 @@ async function handleSignup(request, env, url, ctx) {
   const verification = await verifyTurnstile(json?.token, ip, env, url.hostname);
   if (verification === "unavailable") return reply({ error: "temporarily_unavailable" }, 503);
   if (verification !== "valid") return reply({ error: "verification_failed" }, 403);
+  // Counted after verification, so that bots cannot use up the limit that every visitor shares.
+  if (!(await env.SIGNUP_TOTAL_LIMIT.limit({ key: "waitlist:total" })).success) return limited();
 
   const added = await env.WAITLIST.getByName("signups").signup(email);
   if (added) {

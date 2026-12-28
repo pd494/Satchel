@@ -6,10 +6,12 @@ mod tools;
 mod usernames;
 
 use durobj::Satchel;
+use futures_util::TryStreamExt;
 use linq::{LinqRequestOutcome, LinqWebhook};
 use usernames::{Usernames, RESERVED_SUBDOMAINS};
 use worker::{
-    event, Context, Env, Error, Headers, Method, Request, RequestInit, Response, Result, Url,
+    event, ByteStream, Context, Env, Error, Headers, Method, Request, RequestInit, Response,
+    Result, Url,
 };
 
 const PAGE_DOMAIN: &str = "textsatchel.com";
@@ -21,6 +23,19 @@ const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; \
     img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; \
     form-action 'self'";
 const MAX_BODY_BYTES: usize = 1_024;
+
+/// Reads a body of at most `max` bytes. `None` means it is larger. A `content-length` header can
+/// be missing or wrong, so this counts the bytes that arrive.
+async fn read_up_to(mut body: ByteStream, max: usize) -> Result<Option<Vec<u8>>> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = body.try_next().await? {
+        if bytes.len() + chunk.len() > max {
+            return Ok(None);
+        }
+        bytes.extend(chunk);
+    }
+    Ok(Some(bytes))
+}
 
 struct Api;
 
@@ -104,8 +119,16 @@ impl Api {
         let url = req.url()?;
         let path = url.path().to_string();
 
+        let ip = req.headers().get("cf-connecting-ip")?.unwrap_or_default();
+        // One page load reads up to 200 images, so reads have their own, higher limit.
+        let reads = env
+            .rate_limiter("PAGE_READ_LIMIT")?
+            .limit(ip.clone())
+            .await?;
+        if !reads.success {
+            return Response::error("too many requests", 429);
+        }
         if req.method() == Method::Post || path == "/api/items" {
-            let ip = req.headers().get("cf-connecting-ip")?.unwrap_or_default();
             let limit = env
                 .rate_limiter("PAGE_LIMIT")?
                 .limit(format!("{ip} {name}"))
