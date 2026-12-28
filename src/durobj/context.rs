@@ -54,9 +54,12 @@ impl Satchel {
                         Self::time_and_turn(until_at, &zone, None)?
                     ));
                 }
+                // The model wrote the note. It stays on its own line of this system message.
+                let note = reminder.content.split_whitespace().collect::<Vec<_>>();
                 now.push_str(&format!(
                     "\n- id {}: \"{}\" ({when})",
-                    reminder.id, reminder.content
+                    reminder.id,
+                    note.join(" ")
                 ));
             }
         }
@@ -210,6 +213,10 @@ impl Satchel {
 
         // The facts get the date of the first compacted message.
         for fact in compaction.facts {
+            // Only the user, in a text or on the page, changes who can open the page.
+            if fact.key.trim().eq_ignore_ascii_case("page") {
+                continue;
+            }
             match SettingChange::parse(&fact.key, &fact.value) {
                 Ok(change) => self.change_setting(&change, first.created_at)?,
                 Err(error) => console_error!("compaction fact {}: {error}", fact.key),

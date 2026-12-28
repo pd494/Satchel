@@ -56,6 +56,7 @@ impl Satchel {
         }
 
         loop {
+            let resets = self.resets.get();
             let messages_to_answer = self.get_messages_to_answer()?;
             let Some(newest_message) = messages_to_answer.last() else {
                 break;
@@ -70,6 +71,9 @@ impl Satchel {
             // and other texts get `SORRY`.
             let username = Usernames::username(&self.env, &self.user_do_id(), None).await?;
             self.show_typing(space_id, true).await;
+            if self.resets.get() != resets {
+                continue;
+            }
             let reply = match username {
                 Some(username) => self.run_agent(&messages_to_answer, &username).await,
                 None => self
@@ -81,12 +85,21 @@ impl Satchel {
                         deleted_an_item: false,
                     }),
             };
+            // A reset erased the texts this reply answers.
+            if self.resets.get() != resets {
+                continue;
+            }
             let reply = match reply {
                 Ok(reply) => reply,
                 Err(error) => {
                     console_error!("reply failed: {error}");
                     let text = if newest_message.is_reminder() {
-                        newest_message.content.clone()
+                        let through = self.summary()?.map(|summary| summary.through);
+                        let chat = self.chat(through, Some(newest_message.turn()))?;
+                        let user_urls = Self::user_urls(&chat);
+                        let unknown_urls =
+                            self.unknown_urls(&newest_message.content, &user_urls)?;
+                        Link::remove(&newest_message.content, &unknown_urls)
                     } else {
                         SORRY.to_string()
                     };
@@ -98,10 +111,6 @@ impl Satchel {
                 }
             };
             let text = reply.text;
-            if text.is_empty() {
-                self.show_typing(space_id, false).await;
-            }
-
             // Mark the texts answered and store the reply before it is sent. A failed send is
             // not tried again. A turn that deleted a saved item leaves no trace: its texts go,
             // and the reply is not stored.
@@ -123,6 +132,10 @@ impl Satchel {
                     reply.tools.as_deref().into(),
                 ];
                 self.sql.exec(insert_query, Some(values))?;
+            }
+
+            if text.is_empty() {
+                self.show_typing(space_id, false).await;
             }
 
             // Split the reply into Linq parts: the text, then each URL once. Linq requires a link

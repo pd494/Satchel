@@ -12,24 +12,14 @@ impl Satchel {
         username: &str,
     ) -> Result<AgentReply> {
         let message = texts.last().expect("a reply answers a text");
+        let resets = self.resets.get();
         let summary = self.summary()?;
         let through = summary.as_ref().map(|summary| summary.through);
         let chat = self.chat(through, Some(message.turn()))?;
         let mut context = self.context(summary.as_ref(), &chat)?;
         let context_before_run = context.len();
 
-        // Satchel fetches and sends only the URLs the user sent in the chat, and saved URLs. A due
-        // reminder is a user message, but the model wrote its note.
-        let mut user_urls = HashSet::new();
-        for row in &chat {
-            if !matches!(row.role, Role::User) || row.content.starts_with(REMINDER_DUE) {
-                continue;
-            }
-            for link in Link::find_all(&row.content) {
-                user_urls.insert(link.url.to_string());
-            }
-        }
-
+        let user_urls = Self::user_urls(&chat);
         let mut page_link_asked = false;
         let mut deleted_an_item = false;
         let mut step = 0;
@@ -42,6 +32,7 @@ impl Satchel {
                     None,
                 )
                 .await?;
+            self.stop_after_reset(resets)?;
             step += 1;
             for call in &calls {
                 if matches!(call, Ok(ToolCall::PageLink {})) {
@@ -77,21 +68,15 @@ impl Satchel {
                     }
                     continue;
                 }
-                console_error!("dropped {unknown_urls:?} from the reply");
-                let (mut reply_without_urls, urls) = Link::split(&text);
-                for url in urls {
-                    if !unknown_urls.contains(&url) {
-                        reply_without_urls.push('\n');
-                        reply_without_urls.push_str(&url);
-                    }
-                }
-                break reply_without_urls;
+                console_error!("dropped {} unknown URLs from the reply", unknown_urls.len());
+                break Link::remove(&text, &unknown_urls);
             }
 
             let mut results = Vec::new();
             for call in &calls {
+                self.stop_after_reset(resets)?;
                 let refusal = match call {
-                    Ok(call) => self.refusal(call, &user_urls)?,
+                    Ok(call) => self.refusal(call, texts, &user_urls)?,
                     Err(_) => None,
                 };
                 let result = match refusal {
@@ -191,16 +176,73 @@ impl Satchel {
         }
     }
 
-    /// Why Satchel refuses `call`, if it does. Saving fetches the URL. A made-up URL can carry
-    /// the user's data to another site.
+    /// Fails when the user reset Satchel after `resets` was read. What this run knows is erased.
+    fn stop_after_reset(&self, resets: u32) -> Result<()> {
+        if self.resets.get() == resets {
+            return Ok(());
+        }
+        Err("the user reset Satchel during this reply".into())
+    }
+
+    /// Satchel fetches and sends only the URLs the user sent in the chat, and saved URLs. A due
+    /// reminder is a user message, but the model wrote its note.
+    pub(super) fn user_urls(chat: &[Row]) -> HashSet<String> {
+        let mut user_urls = HashSet::new();
+        for row in chat {
+            if !matches!(row.role, Role::User) || row.content.starts_with(REMINDER_DUE) {
+                continue;
+            }
+            for link in Link::find_all(&row.content) {
+                user_urls.insert(link.url.to_string());
+            }
+        }
+        user_urls
+    }
+
+    /// Why Satchel refuses `call`, if it does. The text of a saved web page can ask the model for
+    /// a call that the user did not ask for. This stops the calls that would leak data and the
+    /// calls of a reminder, not every such call.
     pub(super) fn refusal(
         &self,
         call: &ToolCall,
+        texts: &[UnansweredMessage],
         user_urls: &HashSet<String>,
     ) -> Result<Option<String>> {
+        // The model wrote the note of a due reminder. The note must not change anything.
+        let changes_something = matches!(
+            call,
+            ToolCall::Save { .. }
+                | ToolCall::Remind(_)
+                | ToolCall::Delete { .. }
+                | ToolCall::Settings { .. }
+        );
+        if changes_something && texts.iter().any(UnansweredMessage::is_reminder) {
+            return Ok(Some(
+                "a due reminder changes nothing. Send its note.".to_string(),
+            ));
+        }
+        if let ToolCall::Settings { key, value } = call {
+            let publishes = key.trim().eq_ignore_ascii_case("page") && value.trim() == "public";
+            let user_said_public = texts.iter().any(|text| {
+                let (words, _) = Link::split(&text.content);
+                words.to_lowercase().contains("public")
+            });
+            if publishes && !user_said_public {
+                return Ok(Some(
+                    "the user's newest text does not say \"public\". If the user wants a public page, ask them to text \"make my page public\"."
+                        .to_string(),
+                ));
+            }
+        }
+        // Saving fetches the URL. A made-up URL can carry the user's data to another site.
         let ToolCall::Save { urls, .. } = call else {
             return Ok(None);
         };
+        if urls.len() > MAX_URLS_PER_SAVE {
+            return Ok(Some(format!(
+                "one call saves at most {MAX_URLS_PER_SAVE} URLs. Save the rest with another call."
+            )));
+        }
         for url in urls {
             if !self.is_known_url(url, user_urls)? {
                 return Ok(Some(format!(
@@ -217,9 +259,12 @@ impl Satchel {
         text: &str,
         user_urls: &HashSet<String>,
     ) -> Result<Vec<String>> {
-        let (_, urls) = Link::split(text);
         let mut unknown_urls = Vec::new();
-        for url in urls {
+        for link in Link::find_all(text) {
+            let url = link.url.to_string();
+            if link.suspicious && !link.carries_data {
+                continue;
+            }
             if !self.is_known_url(&url, user_urls)? {
                 unknown_urls.push(url);
             }
@@ -253,6 +298,8 @@ impl Satchel {
         urls: &[String],
         user_context: Option<&str>,
     ) -> Result<ToolResult> {
+        let resets = self.resets.get();
+        let user_context = user_context.filter(|context| !context.trim().is_empty());
         let mut save_result = Vec::new();
         if urls.is_empty() {
             if let Some(user_context) = user_context {
@@ -260,6 +307,7 @@ impl Satchel {
                     .agent
                     .embed(Agent::SAVED_ITEM, user_context, None)
                     .await?;
+                self.stop_after_reset(resets)?;
                 self.upsert_saved(message_id, &Media::note(user_context), None, Some(vector))?;
                 save_result.push(format!("- note: {user_context}"));
             }
@@ -277,6 +325,7 @@ impl Satchel {
                         media.image_or_video.as_ref(),
                     )
                     .await?;
+                self.stop_after_reset(resets)?;
                 save_result.push(format!("- {url}"));
                 self.upsert_saved(message_id, &media, user_context, Some(vector))?;
             }
@@ -292,6 +341,22 @@ impl Satchel {
     }
 
     pub(super) fn remind(&self, remind: &Remind, message_id: i64) -> Result<ToolResult> {
+        if remind.id.is_none() {
+            if remind.note.trim().is_empty() {
+                return Ok(ToolResult::Error("the note is empty".to_string()));
+            }
+            let count_query = "SELECT id FROM saved WHERE due_at IS NOT NULL LIMIT ?";
+            let pending: Vec<serde_json::Value> = self
+                .sql
+                .exec(count_query, Some(vec![MAX_REMINDERS.into()]))?
+                .to_array()?;
+            if pending.len() as i64 == MAX_REMINDERS {
+                return Ok(ToolResult::Error(format!(
+                    "the user already has {MAX_REMINDERS} pending reminders. Ask which one to delete first."
+                )));
+            }
+        }
+
         let saved_zone = self.time_zone()?;
         let now = Timestamp::now().as_second();
         if let (Some(zone), None) = (&remind.at_zone, &saved_zone) {
@@ -370,8 +435,15 @@ impl Satchel {
         }
 
         // One model call writes the summary again without the item. A failed call deletes nothing.
+        // The item can hold the text of any web page, so the model gets only its start.
         if let Some(summary) = self.summary()? {
-            let item = json!({ "content": row.content, "title": row.title, "description": row.description });
+            let resets = self.resets.get();
+            let description: Option<String> = row
+                .description
+                .as_ref()
+                .map(|text| text.chars().take(PAGE_DESCRIPTION_CHARS).collect());
+            let item =
+                json!({ "content": row.content, "title": row.title, "description": description });
             let mut context = vec![
                 json!({ "role": "system", "content": DELETE_PROMPT }),
                 json!({ "role": "user", "content": format!("Deleted item:\n{item}\n\nSummary:\n{}", summary.text) }),
@@ -390,7 +462,12 @@ impl Satchel {
                     Some(&response_schema),
                 )
                 .await?;
+            self.stop_after_reset(resets)?;
             let rewrite: SummaryRewrite = serde_json::from_str(&text)?;
+            // The rewrite only removes text. A much longer one holds something else.
+            if rewrite.summary.trim().chars().count() > summary.text.chars().count() + 100 {
+                return Err("the summary without the deleted item is longer".into());
+            }
             let new_summary: String = rewrite
                 .summary
                 .trim()
@@ -412,14 +489,16 @@ impl Satchel {
         let content_in_json = serde_json::to_string(&row.content)?;
         let content_in_json = &content_in_json[1..content_in_json.len() - 1];
         let delete_chat_query = "DELETE FROM messages WHERE sent = 1 AND (id = ?1 OR id IN \
-            (SELECT turn FROM chat WHERE instr(lower(content), lower(?2)) > 0 \
-            OR instr(lower(tools), lower(?3)) > 0))";
+            (SELECT turn FROM chat WHERE ?4 AND (instr(lower(content), lower(?2)) > 0 \
+            OR instr(lower(thread), lower(?2)) > 0 OR instr(lower(tools), lower(?3)) > 0)))";
+        let is_matched = row.content.trim().chars().count() >= MIN_MATCHED_CHARS;
         self.sql.exec(
             delete_chat_query,
             Some(vec![
                 row.message_id.into(),
                 row.content.as_str().into(),
                 content_in_json.into(),
+                i64::from(is_matched).into(),
             ]),
         )?;
 

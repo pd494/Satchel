@@ -118,12 +118,13 @@ impl Satchel {
         URL_SAFE_NO_PAD.encode(Sha256::digest(token.as_bytes()))
     }
 
+    /// `session` is the hash of a session token.
     pub(super) fn has_session(&self, session: &str) -> Result<bool> {
         let select_query =
             "SELECT expires_at FROM sessions WHERE token_hash = ? AND expires_at > unixepoch()";
         let found: Vec<serde_json::Value> = self
             .sql
-            .exec(select_query, Some(vec![Self::hash(session).into()]))?
+            .exec(select_query, Some(vec![session.into()]))?
             .to_array()?;
         Ok(!found.is_empty())
     }
@@ -132,6 +133,15 @@ impl Satchel {
         let select_query = "SELECT through, text FROM summary";
         let mut rows: Vec<Summary> = self.sql.exec(select_query, None)?.to_array()?;
         Ok(rows.pop())
+    }
+
+    pub(super) fn has_message(&self, event_id: &str) -> Result<bool> {
+        let select_query = "SELECT 1 FROM messages WHERE event_id = ?";
+        let found: Vec<serde_json::Value> = self
+            .sql
+            .exec(select_query, Some(vec![event_id.into()]))?
+            .to_array()?;
+        Ok(!found.is_empty())
     }
 
     pub(super) fn save_user_message(

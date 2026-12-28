@@ -12,8 +12,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  deploy:
-    name: Deploy to Cloudflare
+  build:
+    name: Build
     if: >-
       github.actor_id == '63752034' &&
       github.triggering_actor == 'pd494'
@@ -29,8 +29,43 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+      - run: npx --yes wrangler@4.177.0 deploy --dry-run
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: worker
+          path: |
+            build
+            page/dist
+          if-no-files-found: error
+          retention-days: 1
+
+  # Only this job has the Cloudflare token. It uploads what the build job made and runs no build
+  # step of this repository.
+  deploy:
+    name: Deploy to Cloudflare
+    needs: build
+    # Checked here too, because one job of a run can be run again alone.
+    if: >-
+      github.actor_id == '63752034' &&
+      github.triggering_actor == 'pd494'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: worker
       - uses: cloudflare/wrangler-action@9acf94ace14e7dc412b076f2c5c20b8ce93c79cd
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          wranglerVersion: "4"
+          wranglerVersion: "4.177.0"
           command: deploy
+        env:
+          PREBUILT: "1"
