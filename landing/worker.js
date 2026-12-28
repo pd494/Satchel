@@ -45,12 +45,12 @@ export class Waitlist extends DurableObject {
     });
   }
 
-  // Returns false if the email was already on the list.
+  // Returns false if the email was already on the list. Both cases write, so both take as long.
   signup(email) {
-    return this.ctx.storage.sql.exec(
-      "INSERT INTO signups (email) VALUES (?) ON CONFLICT(email) DO NOTHING RETURNING email",
-      email,
-    ).toArray().length === 1;
+    const { sql } = this.ctx.storage;
+    const known = sql.exec("SELECT 1 FROM signups WHERE email = ?", email).toArray().length === 1;
+    sql.exec("INSERT INTO signups (email) VALUES (?) ON CONFLICT(email) DO UPDATE SET created_at = created_at", email);
+    return !known;
   }
 }
 
@@ -92,7 +92,7 @@ async function handleSignup(request, env, url, ctx) {
       text: email,
     }));
   }
-  return added ? reply({ ok: true }) : reply({ error: "already_registered" }, 409);
+  return reply({ ok: true });
 }
 
 export default {

@@ -184,7 +184,7 @@ impl Satchel {
             .await?;
         let compaction: Compaction = serde_json::from_str(&text)?;
 
-        // A fact that fails to parse is logged and skipped. An empty summary writes nothing.
+        // An empty summary writes nothing.
         let new_summary: String = compaction
             .summary
             .trim()
@@ -193,6 +193,34 @@ impl Satchel {
             .collect();
         if new_summary.is_empty() {
             return Err("the compaction returned an empty summary".into());
+        }
+
+        // The summary call also reads Satchel's replies, which can quote a web page. Only the user's
+        // own texts can confirm a fact.
+        let mut user_rows = Vec::new();
+        for row in &messages_before_compaction {
+            if matches!(row.role, Role::User) {
+                user_rows.push(Row {
+                    thread: None,
+                    ..row.clone()
+                });
+            }
+        }
+        let mut changes = Vec::new();
+        for fact in compaction.facts.into_iter().take(MAX_FACTS) {
+            // Only the user, in a text or on the page, changes who can open the page.
+            if fact.key.trim().eq_ignore_ascii_case("page") {
+                continue;
+            }
+            match SettingChange::parse(&fact.key, &fact.value) {
+                Ok(change) => {
+                    let action = Self::setting_action(&fact.key, &fact.value);
+                    if self.asked(&action, &user_rows).await {
+                        changes.push(change);
+                    }
+                }
+                Err(error) => console_error!("compaction fact {}: {error}", fact.key),
+            }
         }
 
         // A reset during the model call deleted the chat. Then nothing is written.
@@ -212,15 +240,8 @@ impl Satchel {
         }
 
         // The facts get the date of the first compacted message.
-        for fact in compaction.facts {
-            // Only the user, in a text or on the page, changes who can open the page.
-            if fact.key.trim().eq_ignore_ascii_case("page") {
-                continue;
-            }
-            match SettingChange::parse(&fact.key, &fact.value) {
-                Ok(change) => self.change_setting(&change, first.created_at)?,
-                Err(error) => console_error!("compaction fact {}: {error}", fact.key),
-            }
+        for change in &changes {
+            self.change_setting(change, first.created_at)?;
         }
         let upsert_query = "INSERT INTO summary (id, through, text) VALUES (1, ?, ?) \
             ON CONFLICT (id) DO UPDATE SET through = excluded.through, text = excluded.text";

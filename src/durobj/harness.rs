@@ -21,7 +21,7 @@ impl Satchel {
 
         let user_urls = Self::user_urls(&chat);
         let mut page_link_asked = false;
-        let mut deleted_an_item = false;
+        let mut deleted_items = 0;
         let mut step = 0;
         let text = loop {
             let (text, calls) = self
@@ -76,9 +76,13 @@ impl Satchel {
             for call in &calls {
                 self.stop_after_reset(resets)?;
                 let refusal = match call {
-                    Ok(call) => self.refusal(call, texts, &user_urls)?,
+                    Ok(call) => match self.refusal(call, texts, &user_urls)? {
+                        Some(refusal) => Some(refusal),
+                        None => self.unasked(call, &chat, texts, deleted_items).await?,
+                    },
                     Err(_) => None,
                 };
+                self.stop_after_reset(resets)?;
                 let result = match refusal {
                     Some(refusal) => ToolResult::Error(refusal),
                     None => self.run_tool(call, message).await?,
@@ -87,7 +91,7 @@ impl Satchel {
                     (call, &result),
                     (Ok(ToolCall::Delete { .. }), ToolResult::Done(_))
                 ) {
-                    deleted_an_item = true;
+                    deleted_items += 1;
                 }
                 results.push(result);
             }
@@ -132,7 +136,7 @@ impl Satchel {
         Ok(AgentReply {
             text,
             tools,
-            deleted_an_item,
+            deleted_an_item: deleted_items > 0,
         })
     }
 
@@ -341,7 +345,11 @@ impl Satchel {
     }
 
     pub(super) fn remind(&self, remind: &Remind, message_id: i64) -> Result<ToolResult> {
-        if remind.id.is_none() {
+        if let Some(id) = remind.id {
+            if self.reminder(id)?.is_none() {
+                return Ok(ToolResult::Error(NOT_PENDING.to_string()));
+            }
+        } else {
             if remind.note.trim().is_empty() {
                 return Ok(ToolResult::Error("the note is empty".to_string()));
             }
@@ -396,9 +404,6 @@ impl Satchel {
                     Self::time_and_turn(old.schedule.due_at, &zone, None)?,
                     Self::time_and_turn(remind.schedule.due_at, &zone, None)?
                 )
-            }
-            None if remind.id.is_some() => {
-                return Ok(ToolResult::Error(NOT_PENDING.to_string()));
             }
             None => "ok".to_string(),
         };

@@ -1,6 +1,6 @@
 use crate::durobj::schema::Schedule;
 use jiff::{civil::DateTime, tz::TimeZone, SignedDuration, Span, Timestamp};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 #[derive(Clone, Copy, Deserialize)]
@@ -33,7 +33,7 @@ impl ToolResult {
     }
 }
 
-#[derive(Deserialize, Clone, Copy)]
+#[derive(Deserialize, Serialize, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
 pub enum Only {
     Reminder,

@@ -10,7 +10,6 @@ const INVALID_EMAIL = "Please enter a valid email address.";
 // Worker error codes → [where to show it, message].
 const ERRORS = {
   invalid_email: ["status", INVALID_EMAIL],
-  already_registered: ["toast", "You’re already on the waitlist."],
   rate_limited: ["toast", "Too many attempts. Please try again in a minute."],
   verification_failed: ["status", "Verification expired. Please try again."],
 };

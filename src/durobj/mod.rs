@@ -17,6 +17,7 @@ use worker::{
     SqlStorage, State, WebSocket, WebSocketIncomingMessage, WebSocketPair,
 };
 
+mod asked;
 mod context;
 mod harness;
 mod reply;
@@ -64,6 +65,7 @@ impl DurableObject for Satchel {
             (Method::Get, "/api/page") => self.page(&req),
             (Method::Get, "/api/items") => self.items(&req),
             (Method::Post, "/api/sign-in") => self.sign_in(req).await,
+            (Method::Post, "/api/sign-out") => self.sign_out(&req),
             (Method::Post, "/api/visibility") => self.set_visibility(req).await,
             (Method::Post, "/api/delete") => self.delete_from_page(req).await,
             _ => Response::error("not found", 404),
@@ -196,6 +198,22 @@ impl Satchel {
         response.headers_mut().set(
             "set-cookie",
             &format!("{SESSION_COOKIE}={session}; Path=/; Max-Age={max_age}; HttpOnly; Secure; SameSite=Lax"),
+        )?;
+        Ok(response)
+    }
+
+    /// Ends every session and every unused sign-in link.
+    fn sign_out(&self, req: &Request) -> Result<Response> {
+        if !self.signed_in(req)? {
+            return Ok(Self::json(json!({ "error": "Sign in first." }))?.with_status(401));
+        }
+        self.sql.exec("DELETE FROM sessions", None)?;
+        self.sql.exec("DELETE FROM sign_in_tokens", None)?;
+        self.close_connections();
+        let mut response = Self::json(json!({ "signed_in": false }))?;
+        response.headers_mut().set(
+            "set-cookie",
+            &format!("{SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax"),
         )?;
         Ok(response)
     }
@@ -398,6 +416,12 @@ struct SummaryRewrite {
     summary: String,
 }
 
+/// The model's JSON from the asked prompt.
+#[derive(Deserialize)]
+struct AskedCheck {
+    asked: bool,
+}
+
 /// The model's JSON from the compact prompt.
 #[derive(Deserialize)]
 struct Compaction {
@@ -429,6 +453,13 @@ const SYSTEM_PROMPT: &str = include_str!("../prompts/system_prompt.md");
 const COMPACT_PROMPT: &str = include_str!("../prompts/compact.md");
 
 const DELETE_PROMPT: &str = include_str!("../prompts/delete.md");
+
+const ASKED_PROMPT: &str = include_str!("../prompts/asked.md");
+
+/// Each fact of a compaction takes one more model call.
+const MAX_FACTS: usize = 20;
+
+const ACTION_TEXT_CHARS: usize = 300;
 
 const COMPACT_AT_TOKENS: usize = 80_000;
 

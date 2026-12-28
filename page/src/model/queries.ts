@@ -56,9 +56,9 @@ export class Queries {
   static readonly visibility = mutationOptions({
     mutationFn: Api.setVisibility,
     onSuccess: (change) => {
+      if (change.status === "signed-out") return Queries.showSignedOut()
       Queries.client.setQueryData(Queries.access.queryKey, (access) => {
         if (!access || access.status !== "found") return access
-        if (change.status === "signed-out") return { ...access, signedIn: false, canView: access.isPublic }
         return { ...access, isPublic: change.isPublic, canView: change.isPublic || access.signedIn }
       })
     },
@@ -67,13 +67,21 @@ export class Queries {
   static readonly delete = mutationOptions({
     mutationFn: Api.delete,
     onSuccess: (deletion) => {
-      if (deletion !== "signed-out") return
-      Queries.client.setQueryData(Queries.access.queryKey, (access) => {
-        if (!access || access.status !== "found") return access
-        return { ...access, signedIn: false, canView: access.isPublic }
-      })
+      if (deletion === "signed-out") Queries.showSignedOut()
     },
   })
+
+  static readonly signOut = mutationOptions({
+    mutationFn: Api.signOut,
+    onSuccess: () => Queries.showSignedOut(),
+  })
+
+  private static showSignedOut() {
+    Queries.client.setQueryData(Queries.access.queryKey, (access) => {
+      if (!access || access.status !== "found") return access
+      return { ...access, signedIn: false, canView: access.isPublic }
+    })
+  }
 
   private static async reconnect() {
     const access = await Queries.client.fetchQuery({ ...Queries.access, staleTime: 0 })
