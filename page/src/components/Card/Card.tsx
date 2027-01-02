@@ -19,6 +19,7 @@ export function Card({ item }: { item: Saved }) {
           className="block w-full bg-[#e5e5ea] object-cover"
           src={item.imageUrl}
           style={{ aspectRatio: item.aspectRatio }}
+          loading="lazy"
           alt=""
         />
       ) : null}
