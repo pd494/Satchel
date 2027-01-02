@@ -1,7 +1,7 @@
 use crate::agent::Agent;
 use crate::linq::{InboundMessage, LinqClient, Part};
 use crate::media::{Kind, Link, Media};
-use crate::tools::{Only, Remind, Search, Tapback, ToolCall, ToolResult};
+use crate::tools::{Delete, Only, Remind, Search, Section, Tapback, ToolCall, ToolResult};
 use crate::usernames::Usernames;
 use crate::{EVENT_ID_HEADER, PAGE_DOMAIN, SPACE_ID_HEADER, SWIPED_ON_HEADER};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
@@ -19,6 +19,7 @@ use worker::{
 
 mod asked;
 mod context;
+mod delete;
 mod harness;
 mod reply;
 pub mod schema;
@@ -42,6 +43,7 @@ pub struct Satchel {
 impl DurableObject for Satchel {
     fn new(state: State, env: Env) -> Self {
         let sql = state.storage().sql();
+        schema::update_old_tables(&sql).expect("schema update");
         for create in SCHEMA {
             sql.exec(create, None).expect("schema setup");
         }
@@ -242,11 +244,16 @@ impl Satchel {
         let Ok(request) = req.json::<DeleteRequest>().await else {
             return Response::error("bad request", 400);
         };
-        let deletion = match self.delete(request.id, None).await? {
-            Deletion::Deleted => "deleted",
-            Deletion::ReminderOff => "reminder-off",
-            Deletion::NoteOff => "note-off",
-            Deletion::Missing => "missing",
+        let delete = Delete {
+            ids: vec![request.id],
+            ..Delete::default()
+        };
+        let selection = self.select(&delete, None, None, Turn(0))?;
+        let deletion = if selection.items.is_empty() {
+            "missing"
+        } else {
+            self.delete_selection(&selection).await?;
+            "deleted"
         };
         Self::json(json!({ "deletion": deletion }))
     }
@@ -400,14 +407,7 @@ struct DeleteRequest {
 pub(super) struct AgentReply {
     text: String,
     tools: Option<String>,
-    deleted_an_item: bool,
-}
-
-pub(super) enum Deletion {
-    Deleted,
-    ReminderOff,
-    NoteOff,
-    Missing,
+    deleted: bool,
 }
 
 /// The model's JSON from the delete prompt.
@@ -469,6 +469,12 @@ const KEEP_RECENT: usize = 10;
 
 const SORRY: &str = "I couldn't save that. Send it again if you want it saved.";
 
+const OUT_OF_STEPS: &str = "That took too many steps, so I stopped before the end. Ask again with a smaller part, such as one kind or a few days.";
+
+const DELETE_REQUEST: &str = "(a request to delete something, no longer kept)";
+
+const DELETE_REPLY: &str = "Done, it's deleted.";
+
 const REMINDER_EVENT_PREFIX: &str = "reminder:";
 
 /// Storage key for the day and the number of texts the user sent on it.
@@ -494,9 +500,15 @@ const REMINDER_DUE: &str = "Reminder due: ";
 const DEBOUNCE: i64 = 1;
 
 /// The most model calls in one reply. It stops a model that keeps calling tools.
-const MAX_STEPS: usize = 6;
+const MAX_STEPS: usize = 10;
 
 const SEARCH_RESULTS: usize = 10;
+
+const LISTED_ITEMS: usize = 100;
+
+const LISTED_TEXT_CHARS: usize = 300;
+
+const DELETED_TEXT_CHARS: usize = 60_000;
 
 const RRF_K: f32 = 60.0;
 

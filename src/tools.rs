@@ -33,6 +33,27 @@ impl ToolResult {
     }
 }
 
+#[derive(Deserialize, Serialize, Clone, Copy, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Section {
+    Links,
+    Files,
+    Notes,
+    Reminders,
+    Chat,
+    Settings,
+}
+
+impl Section {
+    pub fn of_media(media: &str) -> Self {
+        match media {
+            "link" => Self::Links,
+            "note" => Self::Notes,
+            _ => Self::Files,
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
 pub enum Only {
@@ -52,10 +73,7 @@ pub enum ToolCall {
     },
     Remind(Remind),
     Search(Search),
-    Delete {
-        id: i64,
-        only: Option<Only>,
-    },
+    Delete(Delete),
     Settings {
         key: String,
         value: String,
@@ -67,23 +85,49 @@ pub enum ToolCall {
 #[derive(Deserialize)]
 pub struct Search {
     pub query: Option<String>,
-    after: Option<DateTime>,
-    before: Option<DateTime>,
+    pub kind: Option<Section>,
+    pub older_than: Option<i64>,
+    #[serde(flatten)]
+    pub dates: Dates,
 }
 
-impl Search {
-    /// `after` and `before` as Unix seconds, read as local times in `zone`.
+#[derive(Default, Deserialize)]
+pub struct Delete {
+    #[serde(default)]
+    pub ids: Vec<i64>,
+    pub only: Option<Only>,
+    #[serde(default)]
+    pub chats: Vec<i64>,
+    #[serde(default)]
+    pub all: Vec<Section>,
+    #[serde(flatten)]
+    pub dates: Dates,
+}
+
+#[derive(Default, Deserialize)]
+pub struct Dates {
+    after: Option<String>,
+    before: Option<String>,
+}
+
+impl Dates {
     pub fn bounds(&self, zone: &TimeZone) -> Result<(Option<i64>, Option<i64>), String> {
         let to_second = |at: DateTime| -> Result<i64, String> {
             let timestamp = zone.to_timestamp(at).map_err(|error| error.to_string())?;
             Ok(timestamp.as_second())
         };
-        let after = match self.after {
-            Some(at) => Some(to_second(at)?),
+        let parse = |at: &str| at.parse::<DateTime>().map_err(|error| error.to_string());
+        let after = match self.after.as_deref() {
+            Some(at) => {
+                let start = parse(at)?;
+                let is_day = !at.contains(['T', 't', ' ']);
+                let start = if is_day { start.tomorrow() } else { Ok(start) };
+                Some(to_second(start.map_err(|error| error.to_string())?)?)
+            }
             None => None,
         };
-        let before = match self.before {
-            Some(at) => Some(to_second(at)?),
+        let before = match self.before.as_deref() {
+            Some(at) => Some(to_second(parse(at)?)?),
             None => None,
         };
         Ok((after, before))
@@ -189,11 +233,13 @@ impl ToolCall {
             },
             {
                 "name": "search",
-                "description": "Find saved links, files, and notes, and past chat messages. Returns up to 10 saved items, best first, each with its id and URL, and up to 5 parts of past messages that best answer it, best first.",
+                "description": "Find or list saved links, files, and notes, and past chat messages. With `query`: the 10 saved items that fit best, and up to 20 past chats. Without `query`: every saved item, newest first, 100 at a time. Filter with `kind`, `after`, and `before`. Each saved item has its id, and each past chat has its chat id.",
                 "input_schema": { "type": "object", "properties": {
-                    "query": { "type": "string", "description": "What the user is looking for, in a few words, such as \"hip exercise video\" or \"tokyo trip\". Omit it to list the newest saves, or, with `after` or `before`, everything from that time." },
-                    "after": { "type": "string", "description": "Only items saved, or messages sent, at or after this local date and time, such as 2026-11-16T00:00:00. Work it out from the \"Now:\" line. Omit it unless the user names a time." },
-                    "before": { "type": "string", "description": "Only items saved, or messages sent, before this local date and time, such as 2026-11-23T00:00:00. Omit it unless the user names a time." },
+                    "query": { "type": "string", "description": "What the user is looking for, in a few words, such as \"hip exercise video\" or \"tokyo trip\". Omit it to list everything that fits the other filters, such as when the user asks for all of something or for what is not about a topic." },
+                    "kind": { "type": "string", "enum": ["links", "files", "notes"], "description": "Only saved items of this kind, and no chat." },
+                    "after": { "type": "string", "description": "The day the user says, such as 2026-11-16 for \"after nov 16\". That day is not included. For \"since nov 16\" or \"on nov 16\", send its start time: 2026-11-16T00:00:00. Work out the day from the \"Now:\" line. Omit it unless the user names a time." },
+                    "before": { "type": "string", "description": "The day the user says, such as 2026-11-23 for \"before nov 23\". That day is not included. For \"through nov 23\" or \"on nov 23\", send the next day. Omit it unless the user names a time." },
+                    "older_than": { "type": "integer", "description": "To read the next 100 of a list: the id that the last result gave. Send the other filters again." },
                 }},
             },
             {
@@ -211,10 +257,14 @@ impl ToolCall {
             },
             {
                 "name": "delete",
-                "description": "Delete a saved link, file, note, or reminder for good, and every chat message that names it. Delete only when one saved item clearly matches what the user asks. When several could, ask which one.",
-                "input_schema": { "type": "object", "required": ["id"], "properties": {
-                    "id": { "type": "integer", "description": "Its id from the \"Pending reminders\" list or a `search` result in this chat. Search first when neither shows it." },
-                    "only": { "type": "string", "enum": ["reminder", "note"], "description": "When a reminder is on a saved note and the user names only one of them: the one to delete. The other stays. Omit it to delete both." },
+                "description": "Delete things for good: saved items and reminders by id, past chats by chat id, or everything of a kind, with optional dates. Deleting a saved item also deletes every chat message that names it. Put everything in one call.",
+                "input_schema": { "type": "object", "properties": {
+                    "ids": { "type": "array", "items": { "type": "integer" }, "description": "Ids of saved items and reminders, from a `search` result or the \"Pending reminders\" list." },
+                    "only": { "type": "string", "enum": ["reminder", "note"], "description": "With `ids`, when a reminder is on a saved note and the user names only one of them: the one to delete. The other stays. Omit it to delete both." },
+                    "chats": { "type": "array", "items": { "type": "integer" }, "description": "Chat ids from a `search` result. Each one is a text from the user and your reply." },
+                    "all": { "type": "array", "items": { "type": "string", "enum": ["links", "files", "notes", "reminders", "chat", "settings"] }, "description": "Delete everything of these kinds, or everything of them between `after` and `before`. No search is needed. \"chat\" is the past chat and your memory of it. \"settings\" is what you know about the user." },
+                    "after": { "type": "string", "description": "With `all`, by the time it was saved or sent. The day the user says, such as 2026-11-16 for \"after nov 16\". That day is not included. For \"since nov 16\" or \"on nov 16\", send its start time: 2026-11-16T00:00:00. Work out the day from the \"Now:\" line. Omit it unless the user names a time." },
+                    "before": { "type": "string", "description": "With `all`, by the time it was saved or sent. The day the user says, such as 2026-11-23 for \"before nov 23\". That day is not included. For \"through nov 23\" or \"on nov 23\", send the next day. Omit it unless the user names a time." },
                 }},
             },
             {
