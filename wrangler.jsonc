@@ -27,6 +27,7 @@
     { "name": "PAGE_READ_LIMIT", "namespace_id": "1002", "simple": { "limit": 2000, "period": 60 } }
   ],
   "ai": { "binding": "AI" },
+  "send_email": [{ "name": "NOTIFY", "allowed_sender_addresses": ["alerts@textsatchel.com"] }],
   "images": { "binding": "IMAGES" },
   "observability": { "enabled": true, "traces": { "enabled": true, "head_sampling_rate": 1 } },
   "assets": {

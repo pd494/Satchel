@@ -14,7 +14,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 use worker::{
     console_error, durable_object, DurableObject, Env, Error, Method, Request, Response, Result,
-    SqlStorage, State, WebSocket, WebSocketIncomingMessage, WebSocketPair,
+    SendEmailBuilder, SqlStorage, State, WebSocket, WebSocketIncomingMessage, WebSocketPair,
 };
 
 mod asked;
@@ -467,7 +467,20 @@ const SUMMARY_MAX_CHARS: usize = 2_400;
 
 const KEEP_RECENT: usize = 10;
 
-const SORRY: &str = "I couldn't save that. Send it again if you want it saved.";
+const SORRY: &str =
+    "Something's broken on my end, so I couldn't read that. Please send it again later.";
+
+/// Starts the error that AI Gateway returns when the provider rejects the stored API key.
+const KEY_REJECTED: &str = "AiGatewayError: 2009";
+
+/// Storage key for the day of the last email about a rejected API key.
+const KEY_ALERT_DAY_KEY: &str = "key_alert_day";
+
+const ALERT_FROM: &str = "alerts@textsatchel.com";
+
+const KEY_ALERT_SUBJECT: &str = "Satchel can't reply: the Anthropic key was rejected";
+
+const KEY_ALERT_TEXT: &str = "Anthropic rejected the API key that Satchel uses, so Satchel can't answer texts. The key may have expired.\n\n1. Create a key: https://platform.claude.com/keys/api-keys\n2. In the Cloudflare dashboard, open AI Gateway, then satchel, then Provider Keys, and replace the Anthropic key: https://dash.cloudflare.com/?to=/:account/ai-gateway";
 
 const REMINDER_EVENT_PREFIX: &str = "reminder:";
 
