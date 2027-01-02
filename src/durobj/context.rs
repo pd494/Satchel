@@ -32,6 +32,16 @@ impl Satchel {
             }
         }
 
+        // The model reads the chat up to here from cache on its next step and on the user's next
+        // text within 5 minutes. What changes on every call comes after this.
+        if let Some(last) = context.last_mut() {
+            if let Some(text) = last["content"].as_str() {
+                last["content"] = json!([
+                    { "type": "text", "text": text, "cache_control": { "type": "ephemeral" } },
+                ]);
+            }
+        }
+
         // The time and the pending reminders sit after the newest messages.
         let now_second = Timestamp::now().as_second();
         let mut now = format!("Now: {}.", Self::time_and_turn(now_second, &zone, None)?);
@@ -115,7 +125,8 @@ impl Satchel {
         let chat_after_summary =
             self.chat(summary.as_ref().map(|summary| summary.through), None)?;
 
-        // Size: about 4 characters a token.
+        // Size: at least 2.5 characters a token in real chats. Above 100,000 tokens, the model
+        // costs 5 times as much for each token.
         let mut chars = summary
             .as_ref()
             .map_or(0, |summary| summary.text.chars().count());
@@ -123,7 +134,7 @@ impl Satchel {
             chars += row.content.chars().count();
             chars += row.tools.as_ref().map_or(0, |tools| tools.chars().count());
         }
-        if chars / 4 < COMPACT_AT_TOKENS || chat_after_summary.len() <= KEEP_RECENT {
+        if chars * 2 / 5 < COMPACT_AT_TOKENS || chat_after_summary.len() <= KEEP_RECENT {
             return Ok(());
         }
 
