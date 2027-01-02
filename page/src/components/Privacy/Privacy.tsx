@@ -1,5 +1,7 @@
 import { useMutation } from "@tanstack/react-query"
-import { Check, Globe, Link, Lock } from "lucide-react"
+import { clsx } from "clsx"
+import { Globe, Lock } from "lucide-react"
+import { ToggleGroup } from "radix-ui"
 import { useState } from "react"
 import { toast } from "sonner"
 
@@ -7,13 +9,10 @@ import { Sheet } from "@/components/Sheet/Sheet"
 import { Page } from "@/model/page"
 import { Queries } from "@/model/queries"
 
-const CHOICES = [
-  { isPublic: false, name: "Private", note: "Only you, with a sign-in link" },
-  { isPublic: true, name: "Public", note: "Anyone with the link" },
-] as const
-
-const GROUP_CLASS = "overflow-hidden rounded-[13px] bg-white"
-const HEADING_CLASS = "mx-4 mt-5 mb-[7px] text-[11.5px] tracking-[.04em] text-gray uppercase"
+const BUTTON_CLASS =
+  "flex h-9 w-full items-center justify-center rounded-[10px] text-[14px] font-semibold transition-transform duration-150 ease-soft active:scale-[.97] disabled:opacity-60"
+const CHOICE_CLASS =
+  "relative flex flex-1 items-center justify-center gap-1.5 rounded-[8px] text-[14px] font-medium data-[state=on]:font-semibold"
 
 export function Privacy({ desktop, isPublic }: { desktop: boolean; isPublic: boolean }) {
   const [open, setOpen] = useState(false)
@@ -23,9 +22,6 @@ export function Privacy({ desktop, isPublic }: { desktop: boolean; isPublic: boo
   function choose(nextIsPublic: boolean) {
     if (nextIsPublic === isPublic) return
     visibility.mutate(nextIsPublic, {
-      onSuccess: (change) => {
-        if (change.status === "changed") toast(change.isPublic ? "Your page is public" : "Your page is private")
-      },
       onError: () => toast("Could not change that. Try again."),
     })
   }
@@ -39,7 +35,7 @@ export function Privacy({ desktop, isPublic }: { desktop: boolean; isPublic: boo
 
   function leave() {
     signOut.mutate(undefined, {
-      onSuccess: () => toast("Signed out"),
+      onSuccess: () => toast("Signed out. Text Satchel “send me my page” to get back in."),
       onError: () => toast("Could not sign you out. Try again."),
     })
   }
@@ -54,42 +50,45 @@ export function Privacy({ desktop, isPublic }: { desktop: boolean; isPublic: boo
         {isPublic ? "Public" : "Private"}
       </button>
       <Sheet desktop={desktop} open={open} onOpenChange={setOpen} title="Privacy">
-        <h3 className={HEADING_CLASS}>Who can see your satchel</h3>
-        <div className={GROUP_CLASS}>
-          {CHOICES.map((choice) => (
-            <button
-              key={choice.name}
-              className="flex w-full items-center gap-2.5 border-b-[.5px] border-[#c6c6c8] px-[13px] py-[11px] text-left last:border-0 disabled:opacity-60"
-              disabled={visibility.isPending}
-              onClick={() => choose(choice.isPublic)}
-            >
-              <span className="flex-1">
-                <b className="block text-[15px] font-medium">{choice.name}</b>
-                <small className="block text-[12.5px] text-gray">{choice.note}</small>
-              </span>
-              {choice.isPublic === isPublic ? <Check size={16} className="text-blue" aria-hidden /> : null}
-            </button>
-          ))}
-        </div>
-        <p className="mx-4 mt-[7px] text-[12px] text-gray">Visitors can look, but they cannot change anything.</p>
-        <h3 className={HEADING_CLASS}>Your link</h3>
-        <div className={`${GROUP_CLASS} flex h-11 items-center gap-[11px] px-[13px] text-[15px]`}>
-          <Link size={17} className="text-gray" aria-hidden />
-          <span className="min-w-0 flex-1 truncate">{Page.LINK}</span>
-          <button className="rounded-[13px] bg-blue/12 px-3 py-[5px] text-[13px] font-semibold text-blue" onClick={copyLink}>
-            Copy
-          </button>
-        </div>
-        <div className={`${GROUP_CLASS} mt-7`}>
-          <button
-            className="h-11 w-full px-[13px] text-left text-[15px] text-red active:bg-red/10 disabled:opacity-60"
-            disabled={signOut.isPending}
-            onClick={leave}
+        <div className="flex flex-col gap-3">
+          <div>
+            <h2 className="font-gs text-[20px] leading-[1.2] font-semibold tracking-[-.02em]">
+              {isPublic ? "Anyone with the link can look" : "Only you can see this page"}
+            </h2>
+            <p className="truncate text-[13px] text-gray">{Page.LINK}</p>
+          </div>
+          <ToggleGroup.Root
+            type="single"
+            aria-label="Who can see this page"
+            value={isPublic ? "public" : "private"}
+            disabled={visibility.isPending}
+            onValueChange={(choice) => {
+              if (choice) choose(choice === "public")
+            }}
+            className="relative flex h-9 rounded-[10px] bg-[rgba(118,118,128,.12)] p-0.5"
           >
+            <span
+              className={clsx(
+                "absolute inset-y-0.5 left-0.5 w-[calc(50%-2px)] rounded-[8px] bg-white shadow-[0_1px_2px_rgba(0,0,0,.14)] transition-transform duration-200 ease-soft",
+                isPublic && "translate-x-full",
+              )}
+            />
+            <ToggleGroup.Item value="private" className={CHOICE_CLASS}>
+              <Lock size={13} aria-hidden />
+              Private
+            </ToggleGroup.Item>
+            <ToggleGroup.Item value="public" className={CHOICE_CLASS}>
+              <Globe size={14} aria-hidden />
+              Public
+            </ToggleGroup.Item>
+          </ToggleGroup.Root>
+          <button className={clsx(BUTTON_CLASS, "bg-blue text-white")} onClick={copyLink}>
+            Copy link
+          </button>
+          <button className={clsx(BUTTON_CLASS, "bg-red/10 text-red")} disabled={signOut.isPending} onClick={leave}>
             Sign out on all devices
           </button>
         </div>
-        <p className="mx-4 mt-[7px] text-[12px] text-gray">To sign back in, text Satchel “send me my page”.</p>
       </Sheet>
     </>
   )
