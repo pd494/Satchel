@@ -12,7 +12,7 @@ export function SearchField({
   onChange: (value: string) => void
 }) {
   return (
-    <label className="flex h-[38px] min-w-0 flex-1 items-center gap-[7px] rounded-xl bg-[rgba(118,118,128,.12)] px-2.5 text-gray transition-[box-shadow,background] duration-150 focus-within:bg-white focus-within:shadow-[0_0_0_3.5px_rgba(11,132,254,.35),inset_0_0_0_1px_rgba(11,132,254,.6)] desk:h-8 desk:max-w-[360px] desk:rounded-lg">
+    <label className="flex h-[38px] min-w-0 items-center gap-[7px] rounded-xl bg-[rgba(118,118,128,.12)] px-2.5 text-gray transition-[box-shadow,background] duration-150 focus-within:bg-white focus-within:shadow-[0_0_0_3.5px_rgba(11,132,254,.35),inset_0_0_0_1px_rgba(11,132,254,.6)] desk:h-8 desk:rounded-lg">
       <Search size={15} className="flex-none" aria-hidden />
       <input
         ref={Screen.focusOnShortcut}

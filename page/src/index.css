@@ -138,11 +138,8 @@
 @layer components {
   .bubble {
     position: relative;
-    z-index: 0;
-    display: inline-block;
-    max-width: calc(100% - 8px);
-    margin-right: 8px;
-    padding: 8px 12px;
+    margin-right: 7px;
+    padding: 11px;
     border-radius: 18px;
     background: var(--color-blue);
     color: #fff;
@@ -151,26 +148,15 @@
     text-align: left;
     overflow-wrap: anywhere;
   }
-  .bubble::before,
   .bubble::after {
     content: "";
     position: absolute;
-    bottom: 0;
-    z-index: -1;
-  }
-  .bubble::before {
     right: -7px;
-    width: 20px;
-    height: 20px;
-    background: var(--color-blue);
-    border-bottom-left-radius: 16px 14px;
-  }
-  .bubble::after {
-    right: -26px;
-    width: 26px;
-    height: 20px;
-    background: var(--behind, #fff);
-    border-bottom-left-radius: 10px;
+    bottom: 0;
+    width: 25px;
+    height: 18px;
+    background: inherit;
+    clip-path: path("M18 0C18 10 20 15 25 18C20 18 15.5 16.5 12.5 13Z");
   }
 
   .map {

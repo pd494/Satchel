@@ -90,6 +90,10 @@ export class Saved {
     return URL.parse(this.row.content)?.hostname.replace(/^www\./, "") ?? this.row.content
   }
 
+  get source() {
+    return this.domain === this.title ? null : this.domain
+  }
+
   get url() {
     const url = this.kind === "link" ? URL.parse(this.row.content) : null
     return url?.protocol === "https:" || url?.protocol === "http:" ? url.href : null
@@ -130,7 +134,7 @@ export class Saved {
     if (minutes < 1) return "just now"
     if (minutes < 60) return `${minutes}m ago`
     if (days === 0) return `${Math.floor(minutes / 60)}h ago`
-    if (days === 1) return "Yesterday"
+    if (days === 1) return "yesterday"
     if (days < 7) return this.savedAt.toLocaleDateString("en-US", { weekday: "short" })
     const sameYear = this.savedAt.getFullYear() === new Date().getFullYear()
     return this.savedAt.toLocaleDateString(
