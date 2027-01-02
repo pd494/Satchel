@@ -89,10 +89,12 @@ impl Satchel {
             if self.resets.get() != resets {
                 continue;
             }
+            let mut key_rejected = false;
             let reply = match reply {
                 Ok(reply) => reply,
                 Err(error) => {
                     console_error!("reply failed: {error}");
+                    key_rejected = error.to_string().contains(KEY_REJECTED);
                     let text = if newest_message.is_reminder() {
                         let through = self.summary()?.map(|summary| summary.through);
                         let chat = self.chat(through, Some(newest_message.turn()))?;
@@ -132,6 +134,12 @@ impl Satchel {
                     reply.tools.as_deref().into(),
                 ];
                 self.sql.exec(insert_query, Some(values))?;
+            }
+
+            if key_rejected {
+                if let Err(error) = self.send_key_alert().await {
+                    console_error!("key alert failed: {error}");
+                }
             }
 
             if text.is_empty() {
@@ -187,6 +195,23 @@ impl Satchel {
             .flatten()
             .min();
         Ok(wake_at.map(Self::wait_until))
+    }
+
+    /// Emails the owner that the model's API key was rejected, at most once a day for each user.
+    async fn send_key_alert(&self) -> Result<()> {
+        let storage = self.state.storage();
+        let today = Timestamp::now().as_second() / 86_400;
+        if storage.get::<i64>(KEY_ALERT_DAY_KEY).await? == Some(today) {
+            return Ok(());
+        }
+        let to = self.env.secret("NOTIFY_EMAIL")?.to_string();
+        let email = SendEmailBuilder::new(ALERT_FROM, &to, KEY_ALERT_SUBJECT);
+        email.set_text(KEY_ALERT_TEXT);
+        self.env
+            .send_email("NOTIFY")?
+            .send_with_builder(&email)
+            .await?;
+        storage.put(KEY_ALERT_DAY_KEY, today).await
     }
 
     pub(super) fn wait_until(at: i64) -> Duration {
