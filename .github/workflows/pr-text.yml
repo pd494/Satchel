@@ -1,0 +1,39 @@
+name: PR text
+
+on:
+  pull_request:
+    types: [opened, edited]
+  issue_comment:
+    types: [created, edited]
+  pull_request_review_comment:
+    types: [created, edited]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.comment.url || github.event.pull_request.url }}
+
+jobs:
+  clean:
+    name: Remove tool footers
+    if: (github.event.comment || github.event.pull_request).user.login == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ github.event.comment.url || github.event.pull_request.url }}
+        run: |
+          gh api "$TARGET" --jq '.body // ""' > before.md
+          perl -0pe '
+            s/^<!-- claude-projects-attribution.*?-->\h*\R?//msg;
+            s/^_Requested by [^\n]*claude\.ai\/code[^\n]*_\h*\R*//mg;
+            s/\s*(?:^---\h*\R\s*)?^.{0,8}Generated (?:by|with) \[Claude Code\]\([^)\n]*\)_?\h*\r?$//mg;
+            s/\s*^https:\/\/claude\.ai\/code\/\S+\h*\r?$//mg;
+          ' before.md > after.md
+          if ! cmp -s before.md after.md; then
+            gh api -X PATCH "$TARGET" -F body=@after.md --silent
+          fi
