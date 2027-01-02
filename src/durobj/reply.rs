@@ -82,7 +82,7 @@ impl Satchel {
                     .map(|text| AgentReply {
                         text,
                         tools: None,
-                        deleted_an_item: false,
+                        deleted: false,
                     }),
             };
             // A reset erased the texts this reply answers.
@@ -106,33 +106,42 @@ impl Satchel {
                     AgentReply {
                         text,
                         tools: None,
-                        deleted_an_item: false,
+                        deleted: false,
                     }
                 }
             };
             let text = reply.text;
             // Mark the texts answered and store the reply before it is sent. A failed send is
-            // not tried again. A turn that deleted a saved item leaves no trace: its texts go,
-            // and the reply is not stored.
-            if reply.deleted_an_item {
+            // not tried again.
+            let (stored_reply, tools) = if reply.deleted {
                 let delete_query =
                     "DELETE FROM messages WHERE role = 'user' AND sent = 0 AND id <= ?";
                 self.sql
                     .exec(delete_query, Some(vec![newest_message.id.into()]))?;
+                let insert_query = "INSERT INTO messages (id, role, event_id, content, sent) \
+                    VALUES (?, 'user', ?, ?, 1)";
+                let values = vec![
+                    newest_message.id.into(),
+                    newest_message.event_id.as_str().into(),
+                    DELETE_REQUEST.into(),
+                ];
+                self.sql.exec(insert_query, Some(values))?;
+                (DELETE_REPLY, None)
             } else {
                 let answered_query =
                     "UPDATE messages SET sent = 1 WHERE role = 'user' AND sent = 0 AND id <= ?";
                 self.sql
                     .exec(answered_query, Some(vec![newest_message.id.into()]))?;
-                let insert_query = "INSERT INTO messages (role, reply_to, content, tools) \
-                    VALUES ('assistant', ?, ?, ?)";
-                let values = vec![
-                    newest_message.event_id.as_str().into(),
-                    text.as_str().into(),
-                    reply.tools.as_deref().into(),
-                ];
-                self.sql.exec(insert_query, Some(values))?;
-            }
+                (text.as_str(), reply.tools.as_deref())
+            };
+            let insert_query = "INSERT INTO messages (role, reply_to, content, tools) \
+                VALUES ('assistant', ?, ?, ?)";
+            let values = vec![
+                newest_message.event_id.as_str().into(),
+                stored_reply.into(),
+                tools.into(),
+            ];
+            self.sql.exec(insert_query, Some(values))?;
 
             if text.is_empty() {
                 self.show_typing(space_id, false).await;

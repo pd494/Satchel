@@ -20,7 +20,13 @@ impl Satchel {
         let mut context = vec![json!({ "role": "system", "content": system_prompt })];
         for row in chat {
             if let Some(tools) = &row.tools {
-                let tool_messages: Vec<Value> = serde_json::from_str(tools)?;
+                let mut tool_messages: Vec<Value> = serde_json::from_str(tools)?;
+                if tool_messages
+                    .last()
+                    .is_some_and(|last| last["role"] == "assistant")
+                {
+                    tool_messages.pop();
+                }
                 context.extend(tool_messages);
             }
             if !row.content.is_empty() {
@@ -256,7 +262,7 @@ impl Satchel {
 
     pub(super) async fn search(&self, search: &Search, before_turn: Turn) -> Result<ToolResult> {
         let zone = self.time_zone()?.unwrap_or(TimeZone::UTC);
-        let (after, before) = match search.bounds(&zone) {
+        let (after, before) = match search.dates.bounds(&zone) {
             Ok(bounds) => bounds,
             Err(error) => return Ok(ToolResult::Error(error)),
         };
@@ -264,11 +270,17 @@ impl Satchel {
         let query = query.filter(|query| !query.is_empty());
 
         let mut found = Vec::new();
-        let matching_saved = self.search_saved(query, after, before, &zone).await?;
+        let matching_saved = self
+            .search_saved(search, query, after, before, &zone)
+            .await?;
         if !matching_saved.is_empty() {
             found.push(format!("Saved items:\n{}", matching_saved.join("\n")));
         }
-        let matching_chat = self.search_chat(query, after, before, before_turn, &zone)?;
+        let matching_chat = if search.kind.is_some() || search.older_than.is_some() {
+            Vec::new()
+        } else {
+            self.search_chat(query, after, before, before_turn, &zone)?
+        };
         if !matching_chat.is_empty() {
             found.push(format!("Past chat:\n{}", matching_chat.join("\n")));
         }
@@ -304,10 +316,10 @@ impl Satchel {
                 .exec(turn_query, Some(vec![hit.turn.0.into()]))?
                 .to_array()?;
             for row in whole_turn {
-                if row.id == hit.id {
-                    lines.push(Self::time_and_turn(hit.created_at, zone, Some(&hit))?);
-                } else if row.content.len() <= LONG_MESSAGE {
-                    lines.push(Self::time_and_turn(row.created_at, zone, Some(&row))?);
+                let shown = if row.id == hit.id { &hit } else { &row };
+                if row.id == hit.id || row.content.len() <= LONG_MESSAGE {
+                    let line = Self::time_and_turn(shown.created_at, zone, Some(shown))?;
+                    lines.push(format!("- chat id {}: {}", hit.turn.0, &line[2..]));
                 }
             }
             if shown_turns.len() == CHAT_HITS {
@@ -319,6 +331,7 @@ impl Satchel {
 
     pub(super) async fn search_saved(
         &self,
+        search: &Search,
         query: Option<&str>,
         after: Option<i64>,
         before: Option<i64>,
@@ -329,21 +342,31 @@ impl Satchel {
             image_ratio, vector FROM saved \
             WHERE vector IS NOT NULL AND description IS NOT NULL \
             AND (?1 IS NULL OR created_at >= ?1) AND (?2 IS NULL OR created_at < ?2) \
-            ORDER BY created_at DESC, id DESC";
+            AND (?3 IS NULL OR id < ?3) ORDER BY id DESC";
         let mut rows: Vec<Saved> = self
             .sql
-            .exec(select_query, Some(vec![after.into(), before.into()]))?
+            .exec(
+                select_query,
+                Some(vec![after.into(), before.into(), search.older_than.into()]),
+            )?
             .to_array()?;
+        if let Some(kind) = search.kind {
+            rows.retain(|row| Section::of_media(&row.media) == kind);
+        }
         if rows.is_empty() {
             return Ok(Vec::new());
         }
 
-        // With no query, the newest saves come first.
-        if let Some(query) = query {
-            let vector = self.agent.embed(Agent::SEARCH, query, None).await?;
-            rows = Self::rank(query, &vector, rows);
-        }
-        rows.truncate(SEARCH_RESULTS);
+        let found = rows.len();
+        let (shown, text_chars) = match query {
+            Some(query) => {
+                let vector = self.agent.embed(Agent::SEARCH, query, None).await?;
+                rows = Self::rank(query, &vector, rows);
+                (SEARCH_RESULTS, SAVED_TEXT_SEARCHED)
+            }
+            None => (LISTED_ITEMS, LISTED_TEXT_CHARS),
+        };
+        rows.truncate(shown);
 
         // One line per result. A link or file starts with its URL. A note shows its text.
         let mut lines = Vec::new();
@@ -355,7 +378,7 @@ impl Satchel {
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" ");
-            let snippet: String = one_line.chars().take(SAVED_TEXT_SEARCHED).collect();
+            let snippet: String = one_line.chars().take(text_chars).collect();
             let saved = Self::time_and_turn(row.created_at, zone, None)?;
             if row.media == "note" {
                 lines.push(format!("- id {}: note, saved {saved}: {snippet}", row.id));
@@ -365,6 +388,14 @@ impl Satchel {
                     row.id, row.content, row.media
                 ));
             }
+        }
+        if let (None, Some(last)) = (query, rows.last()) {
+            let left = found - rows.len();
+            lines.push(if left == 0 {
+                format!("That is the whole list: {found} items.")
+            } else {
+                format!("{left} more. For the next ones, search again with the same filters and `older_than`: {}.", last.id)
+            });
         }
         Ok(lines)
     }

@@ -1,7 +1,7 @@
 use super::REMINDER_EVENT_PREFIX;
 use jiff::{tz::TimeZone, Span, Timestamp, ZonedDateTime};
 use serde::{Deserialize, Serialize};
-use worker::Result;
+use worker::{Result, SqlStorage};
 
 // --- messages ------------------------------------------------------------------------------------
 
@@ -381,3 +381,36 @@ pub const SCHEMA: [&str; 9] = [
     SHORTEN_OLD_SESSIONS,
     CREATE_SUMMARY,
 ];
+
+pub fn update_old_tables(sql: &SqlStorage) -> Result<()> {
+    let old_query = "SELECT name FROM sqlite_master WHERE type = 'table' AND (\
+        (name = 'saved' AND sql LIKE '%REFERENCES messages%') \
+        OR (name = 'messages' AND sql NOT LIKE '%ON DELETE CASCADE%'))";
+    let old_tables: Vec<serde_json::Value> = sql.exec(old_query, None)?.to_array()?;
+    if old_tables.is_empty() {
+        return Ok(());
+    }
+    let new_saved = CREATE_SAVED.replace(" saved (", " new_saved (");
+    let new_messages = CREATE_MESSAGES.replace("messages", "new_messages");
+    for statement in [
+        "DROP TABLE IF EXISTS new_saved",
+        "DROP TABLE IF EXISTS new_messages",
+        new_saved.as_str(),
+        "INSERT INTO new_saved (id, message_id, media, content, title, description, context, \
+            vector, image, image_ratio, created_at, due_at, repeat, until_at) \
+            SELECT id, message_id, media, content, title, description, context, \
+            vector, image, image_ratio, created_at, due_at, repeat, until_at FROM saved",
+        "DROP TABLE saved",
+        "ALTER TABLE new_saved RENAME TO saved",
+        new_messages.as_str(),
+        "INSERT INTO new_messages (id, role, content, event_id, reply_to, thread, tools, sent, \
+            created_at) SELECT id, role, content, event_id, reply_to, thread, tools, sent, \
+            created_at FROM messages ORDER BY id",
+        "DROP VIEW IF EXISTS chat",
+        "DROP TABLE messages",
+        "ALTER TABLE new_messages RENAME TO messages",
+    ] {
+        sql.exec(statement, None)?;
+    }
+    Ok(())
+}
