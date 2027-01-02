@@ -35,7 +35,7 @@ export function FilterMenu({
     <DropdownMenu.Root>
       <DropdownMenu.Trigger
         className={clsx(
-          "group flex h-[38px] items-center gap-1.5 rounded-xl px-3 text-[14px] font-semibold whitespace-nowrap desk:h-8 desk:rounded-lg desk:text-[13px]",
+          "group flex h-[38px] items-center justify-center gap-1.5 rounded-xl px-3 text-[14px] font-semibold whitespace-nowrap desk:h-8 desk:rounded-lg desk:text-[13px]",
           filters.active ? "bg-blue/12 text-blue" : "bg-[rgba(118,118,128,.12)]",
         )}
       >

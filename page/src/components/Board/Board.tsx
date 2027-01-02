@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query"
+import { clsx } from "clsx"
 import { useDeferredValue, useMemo, useState, useSyncExternalStore } from "react"
 
 import { Detail } from "@/components/Detail/Detail"
@@ -30,20 +31,23 @@ export function Board({ isPublic, signedIn }: { isPublic: boolean; signedIn: boo
 
   return (
     <main className="flex h-full flex-col bg-white">
-      <header className="flex items-center gap-3 px-4 pt-[calc(var(--st)+14px)] desk:px-6 desk:pt-5">
-        <img className="size-8 rounded-full object-cover desk:size-[34px]" src="/avatar.png" alt="" />
-        <div className="min-w-0 flex-1">
-          <h1 className="truncate font-gs text-[24px] leading-none font-bold tracking-[-.03em] desk:text-[26px]">
-            {Page.TITLE}
-          </h1>
-          <p className="mt-1.5 text-[13px] text-gray">{items.length.toLocaleString("en-US")} saved</p>
+      <header className="px-[max(10px,var(--sl))] pt-[calc(var(--st)+14px)] pb-3 desk:px-6 desk:pt-[18px] desk:pb-3.5">
+        <div className="mx-auto grid max-w-[1400px] grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-3 desk:grid-cols-[minmax(0,auto)_minmax(220px,1fr)_auto_auto] wide:grid-cols-[minmax(0,1fr)_minmax(0,360px)_auto_minmax(0,1fr)]">
+          <div className={clsx("flex min-w-0 items-center gap-3 desk:mr-2", !signedIn && "max-desk:col-span-full")}>
+            <img className="size-8 flex-none rounded-full object-cover desk:size-[34px]" src="/avatar.png" alt="" />
+            <h1 className="truncate font-gs text-[24px] leading-[1.2] font-bold tracking-[-.03em] desk:text-[26px]">
+              {Page.TITLE}
+            </h1>
+          </div>
+          <SearchField value={search} desktop={desktop} onChange={setSearch} />
+          <FilterMenu items={items} filters={filters} onChange={setFilters} />
+          {signedIn ? (
+            <div className="justify-self-end max-desk:col-start-2 max-desk:row-start-1">
+              <Privacy desktop={desktop} isPublic={isPublic} />
+            </div>
+          ) : null}
         </div>
-        {signedIn ? <Privacy desktop={desktop} isPublic={isPublic} /> : null}
       </header>
-      <nav className="flex gap-2 px-3 py-3 desk:px-6">
-        <SearchField value={search} desktop={desktop} onChange={setSearch} />
-        <FilterMenu items={items} filters={filters} onChange={setFilters} />
-      </nav>
       {matching.length > 0 ? (
         <Masonry items={matching} columns={columns} onOpen={(item) => setDetail({ item, open: true })} />
       ) : (
