@@ -50,9 +50,12 @@ export function Detail({ item, canDelete }: { item: Saved; canDelete: boolean })
         {item.title ? (
           <h2 className="font-gs text-[20px] leading-[1.2] font-semibold tracking-[-.02em]">{item.title}</h2>
         ) : null}
-        <p className="text-[13px] text-gray">
-          {item.source ? `${item.source} · ` : null}
-          {item.when ?? `Saved ${item.savedLabel}`}
+        <p className="flex text-[13px] whitespace-pre text-gray">
+          {item.source ? <span className="truncate">{item.source}</span> : null}
+          <span className="flex-none">
+            {item.source ? " · " : null}
+            {item.when ?? `Saved ${item.savedLabel}`}
+          </span>
         </p>
       </div>
       {item.why ? <p className="text-[14px] leading-[1.4] [overflow-wrap:anywhere]">“{item.why}”</p> : null}
